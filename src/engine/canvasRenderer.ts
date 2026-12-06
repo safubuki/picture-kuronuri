@@ -1,5 +1,6 @@
 import type { RedactBox, RedactType } from "./redactionEngine";
 import { type Annotation, drawAnnotations } from "./annotations";
+import { isPointInBox } from "./boxTransform";
 
 export type RedactStyle = "blackout" | "whiteout" | "mosaic" | "blur";
 
@@ -22,6 +23,17 @@ export const DEFAULT_RENDERER_OPTIONS: CanvasRendererOptions = {
   activeHoverBoxId: null,
   selectedBoxId: null
 };
+
+/** 黒塗りの輪郭（四角または楕円）をパスにする。回転は呼び出し側で済ませておく。 */
+function traceBoxPath(ctx: CanvasRenderingContext2D, box: RedactBox): void {
+  const { x, y, width: w, height: h } = box.rect;
+  ctx.beginPath();
+  if (box.shape === "ellipse") {
+    ctx.ellipse(x + w / 2, y + h / 2, Math.max(0.5, w / 2), Math.max(0.5, h / 2), 0, 0, Math.PI * 2);
+  } else {
+    ctx.rect(x, y, w, h);
+  }
+}
 
 /**
  * 画像および墨消しボックスをCanvasに描画する
@@ -63,6 +75,13 @@ export function renderRedactedCanvas(
       ctx.translate(-cx, -cy);
     }
 
+    const isEllipse = box.shape === "ellipse";
+    if (isEllipse) {
+      // 楕円の外へは塗りもラベルもはみ出さない
+      traceBoxPath(ctx, box);
+      ctx.clip();
+    }
+
     switch (options.style) {
       case "blackout":
         ctx.fillStyle = "#0a0a0c";
@@ -73,8 +92,13 @@ export function renderRedactedCanvas(
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(x, y, bw, bh);
         ctx.strokeStyle = "#e2e8f0";
-        ctx.lineWidth = 1;
-        ctx.strokeRect(x, y, bw, bh);
+        ctx.lineWidth = isEllipse ? 2 : 1;
+        if (isEllipse) {
+          traceBoxPath(ctx, box);
+          ctx.stroke();
+        } else {
+          ctx.strokeRect(x, y, bw, bh);
+        }
         break;
 
       case "mosaic":
@@ -123,9 +147,10 @@ export function renderRedactedCanvas(
       ctx.setLineDash([4, 4]);
       ctx.strokeStyle = isSelected ? "#38bdf8" : "rgba(239, 68, 68, 0.7)";
       ctx.lineWidth = isSelected ? 2.5 : 1.5;
-      ctx.strokeRect(x, y, bw, bh);
+      traceBoxPath(ctx, box);
+      ctx.stroke();
       ctx.fillStyle = "rgba(239, 68, 68, 0.12)";
-      ctx.fillRect(x, y, bw, bh);
+      ctx.fill();
     } else if (isHovered || isSelected) {
       // ホバーまたは選択時の輪郭ハイライト
       ctx.strokeStyle = isSelected ? "#38bdf8" : "rgba(56, 189, 248, 0.7)";
@@ -135,7 +160,8 @@ export function renderRedactedCanvas(
         ctx.shadowBlur = 8;
       }
       ctx.setLineDash([]);
-      ctx.strokeRect(x, y, bw, bh);
+      traceBoxPath(ctx, box);
+      ctx.stroke();
     }
     ctx.restore();
   }
@@ -223,12 +249,18 @@ function renderInlineBoxLabel(
   ctx.rect(x, y, bw, bh);
   ctx.clip();
 
-  // 枠の高さに合わせたフォントサイズ（黒塗りバーの中で読める大きさ）
-  const baseFontSize = Math.max(12, Math.min(18, Math.floor(bh * 0.78)));
+  // 枠の高さに合わせたフォントサイズ（黒塗りバーの中で読める大きさ）。
+  // 楕円（顔など）は大きく描くことが多いので、枠の大きさに比例させる。
+  const isEllipse = box.shape === "ellipse";
+  const baseFontSize = isEllipse
+    ? Math.max(12, Math.round(Math.min(bw, bh) * 0.2))
+    : Math.max(12, Math.min(18, Math.floor(bh * 0.78)));
   const fontSize = Math.max(6, Math.round(baseFontSize * (box.labelScale ?? 1)));
   ctx.font = `600 ${fontSize}px sans-serif`;
 
-  const label = fitLabelToWidth(ctx, getCompactLabel(box.type, box.label), bw - Math.max(6, fontSize * 0.5));
+  // 楕円は中央の幅いっぱいまでは使えないので、少し狭めて収める
+  const usableWidth = isEllipse ? bw * 0.78 : bw;
+  const label = fitLabelToWidth(ctx, getCompactLabel(box.type, box.label), usableWidth - Math.max(6, fontSize * 0.5));
 
   // 文字色の決定（黒塗り/モザイク/ぼかしなら淡いグレー/白、白塗りなら濃いスレートグレー）
   let textColor = "rgba(255, 255, 255, 0.88)";
@@ -303,7 +335,7 @@ function getCompactLabel(type: RedactType, defaultLabel: string): string {
     case "company":
       return "会社名";
     case "face":
-      return "顔写真";
+      return defaultLabel === "顔" ? "顔" : "顔写真";
     case "avatar":
       return "アイコン";
     case "pii":
@@ -324,7 +356,7 @@ function getCompactLabel(type: RedactType, defaultLabel: string): string {
 
 /**
  * 座標 (x, y) にあるRedactBoxを検索する（逆順で最前面のものを優先）
- * 斜め（rotation）を持つボックスも逆回転変換により正確に内外判定
+ * 斜め（rotation）を持つボックスも逆回転変換により正確に内外判定。楕円は楕円の内側だけ。
  */
 export function findBoxAtPosition(
   boxes: RedactBox[],
@@ -333,27 +365,8 @@ export function findBoxAtPosition(
 ): RedactBox | null {
   for (let i = boxes.length - 1; i >= 0; i--) {
     const box = boxes[i];
-    const { x: bx, y: by, width: bw, height: bh } = box.rect;
-
-    let testX = x;
-    let testY = y;
-
-    // ボックスが傾いている場合は、点を逆回転してAABBローカル座標系に変換
-    if (box.rotation && Math.abs(box.rotation) > 0.1) {
-      const cx = bx + bw / 2;
-      const cy = by + bh / 2;
-      const rad = (-box.rotation * Math.PI) / 180;
-      const cos = Math.cos(rad);
-      const sin = Math.sin(rad);
-      const dx = x - cx;
-      const dy = y - cy;
-      testX = cx + dx * cos - dy * sin;
-      testY = cy + dx * sin + dy * cos;
-    }
-
-    if (testX >= bx && testX <= bx + bw && testY >= by && testY <= by + bh) {
-      return box;
-    }
+    if (box.rect.width <= 0 || box.rect.height <= 0) continue;
+    if (isPointInBox(box, x, y)) return box;
   }
   return null;
 }

@@ -1,6 +1,19 @@
 import { appState, type AppState } from "./state/appState";
 import { analyzeImageForRedaction, type RedactBox } from "./engine/redactionEngine";
 import { renderRedactedCanvas, findBoxAtPosition, renderLineGuides } from "./engine/canvasRenderer";
+import {
+  type BoxHandle,
+  type BoxShape,
+  type HandlePosition,
+  boxBounds,
+  computeHandleLayout,
+  cursorForHandle,
+  hitTestHandle,
+  isPointInBox,
+  resizeBoxRect,
+  rotateBoxFromDrag
+} from "./engine/boxTransform";
+import { detectFaces } from "./engine/faceDetection";
 import { calculateLineSnap, type SnapResult } from "./engine/lineSnap";
 import { extendRectOnSameLine, rectsShareRedactionLine } from "./engine/manualStroke";
 import {
@@ -85,6 +98,9 @@ const toolDrawMode = document.getElementById("toolDrawMode") as HTMLButtonElemen
 const toolShapeMode = document.getElementById("toolShapeMode") as HTMLButtonElement | null;
 const shapeBar = document.getElementById("shapeBar") as HTMLDivElement | null;
 const btnShapeDelete = document.getElementById("btnShapeDelete") as HTMLButtonElement | null;
+const toolFaceMode = document.getElementById("toolFaceMode") as HTMLButtonElement | null;
+const faceBar = document.getElementById("faceBar") as HTMLDivElement | null;
+const btnFaceAutoDetect = document.getElementById("btnFaceAutoDetect") as HTMLButtonElement | null;
 const selectRedactStyle = document.getElementById("selectRedactStyle") as HTMLSelectElement;
 const sampleDropdownMenu = document.getElementById("sampleDropdownMenu") as HTMLDivElement | null;
 const menuSampleChat = document.getElementById("menuSampleChat") as HTMLButtonElement | null;
@@ -114,6 +130,7 @@ const btnPopoverMoveUp = document.getElementById("btnPopoverMoveUp") as HTMLButt
 const btnPopoverMoveDown = document.getElementById("btnPopoverMoveDown") as HTMLButtonElement;
 const btnPopoverFontSmaller = document.getElementById("btnPopoverFontSmaller") as HTMLButtonElement;
 const btnPopoverFontLarger = document.getElementById("btnPopoverFontLarger") as HTMLButtonElement;
+const popoverShapeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("#boxEditorPopover [data-box-shape]"));
 const popoverTitle = document.getElementById("popoverTitle") as HTMLSpanElement | null;
 const popoverDeleteText = document.getElementById("popoverDeleteText") as HTMLSpanElement | null;
 const btnPopoverSelectSame = document.getElementById("btnPopoverSelectSame") as HTMLButtonElement | null;
@@ -205,6 +222,7 @@ const toastMessage = document.getElementById("toastMessage") as HTMLSpanElement;
 const btnMobileSelect = document.getElementById("btnMobileSelect") as HTMLButtonElement | null;
 const btnMobileDraw = document.getElementById("btnMobileDraw") as HTMLButtonElement | null;
 const btnMobileShape = document.getElementById("btnMobileShape") as HTMLButtonElement | null;
+const btnMobileFace = document.getElementById("btnMobileFace") as HTMLButtonElement | null;
 const btnMobileCopy = document.getElementById("btnMobileCopy") as HTMLButtonElement | null;
 const btnMobileDownload = document.getElementById("btnMobileDownload") as HTMLButtonElement | null;
 const btnHeaderMenu = document.getElementById("btnHeaderMenu") as HTMLButtonElement | null;
@@ -254,6 +272,36 @@ let shapeGesture:
   | { kind: "draw"; preview: Annotation }
   | { kind: "move"; id: string; startX: number; startY: number; origin: Annotation; moved: boolean }
   | null = null;
+/** 顔隠しモードで次に置く形。 */
+let currentFaceShape: BoxShape = "ellipse";
+let faceHintShown = false;
+let faceDetectRunning = false;
+
+/**
+ * 選んだ黒塗りを、つまみで大きさ・角度を変えたり、ドラッグで動かしたりしている途中。
+ * origins は操作を始めたときの黒塗り。動かした量は常にそこからの差で計算する。
+ */
+interface BoxGesture {
+  kind: "resize" | "rotate" | "move";
+  handle: BoxHandle | null;
+  ids: string[];
+  /** 押した黒塗り。動かさずに離したら、この1件の編集パネルを開く。 */
+  clickedId: string | null;
+  startX: number;
+  startY: number;
+  clientX: number;
+  clientY: number;
+  origins: Map<string, RedactBox>;
+  moved: boolean;
+}
+let boxGesture: BoxGesture | null = null;
+
+/** 顔隠しモードで、新しい楕円・四角を囲んでいる途中。動かし始めるまでは active=false（タップかもしれない）。 */
+let faceDraw: { startX: number; startY: number; clientX: number; clientY: number; x: number; y: number; active: boolean } | null = null;
+
+/** 回転つまみを置く、上辺からの距離（画面px）。 */
+const ROTATE_HANDLE_OFFSET_PX = 30;
+
 let edgeAdjust: "start" | "end" | null = null;
 let edgeAdjustBoxId: string | null = null;
 let edgeFixedX = 0;
@@ -298,7 +346,10 @@ function syncPopoverPassThrough(e: KeyboardEvent | MouseEvent | null): void {
   if (!boxEditorPopover) return;
   const typing = document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement;
   const held = !!e && (e.ctrlKey || e.metaKey || e.shiftKey);
-  boxEditorPopover.classList.toggle("is-pass-through", held && !typing && appState.getState().mode === "select");
+  const mode = appState.getState().mode;
+  // 黒塗りを動かしている間（Shift で縦横比を保つ操作も含む）は、パネルを素通りさせたままにする
+  const dragging = !!boxGesture?.moved;
+  boxEditorPopover.classList.toggle("is-pass-through", dragging || (held && !typing && (mode === "select" || mode === "face")));
   multiSelectHint?.classList.toggle("is-active", held && !typing);
 }
 window.addEventListener("keydown", (e) => syncPopoverPassThrough(e));
@@ -318,6 +369,12 @@ window.addEventListener("keydown", (e) => {
   if ((e.key === "Delete" || e.key === "Backspace") && appState.getState().mode === "shape" && appState.getState().selectedAnnotationId) {
     e.preventDefault();
     deleteSelectedAnnotation();
+    return;
+  }
+  // Delete / Backspace：選んでいる黒塗りを消す
+  if ((e.key === "Delete" || e.key === "Backspace") && appState.getState().mode !== "shape" && appState.getState().selectedBoxIds.length > 0) {
+    e.preventDefault();
+    deleteSelectedBoxes();
     return;
   }
   // Esc：選択を解除して編集パネルを閉じる
@@ -594,6 +651,8 @@ function setSourceImageAndInvalidateAnalysis(img: HTMLImageElement | null): void
   isRectDrawing = false;
   edgeAdjust = null;
   edgeAdjustBoxId = null;
+  boxGesture = null;
+  faceDraw = null;
   isPerspectiveMode = false;
   perspectiveCorners = null;
   activeCornerKey = null;
@@ -955,7 +1014,8 @@ function updateCanvasRender(): void {
   );
 
   // 検出済みの文字行ガイド。手動黒塗りの位置合わせに使う。
-  if (lastOcrResult && lastOcrResult.lines.length > 0) {
+  // 顔隠しモードは写真が相手で行に合わせないので、ガイドは出さない。
+  if (lastOcrResult && lastOcrResult.lines.length > 0 && state.mode !== "face") {
     renderLineGuides(
       ctx,
       lastOcrResult.lines,
@@ -1010,6 +1070,26 @@ function updateCanvasRender(): void {
     if (selected) drawAnnotationSelection(ctx, selected, state.zoom);
   }
 
+  // 顔隠しモード：囲んでいる途中の楕円・四角
+  if (faceDraw?.active) {
+    const r = faceDrawRect(faceDraw);
+    const px = screenToImageLength(1);
+    ctx.save();
+    ctx.beginPath();
+    if (currentFaceShape === "ellipse") {
+      ctx.ellipse(r.x + r.width / 2, r.y + r.height / 2, Math.max(0.5, r.width / 2), Math.max(0.5, r.height / 2), 0, 0, Math.PI * 2);
+    } else {
+      ctx.rect(r.x, r.y, r.width, r.height);
+    }
+    ctx.fillStyle = "rgba(245, 158, 11, 0.3)";
+    ctx.fill();
+    ctx.strokeStyle = "#f59e0b";
+    ctx.lineWidth = 2 * px;
+    ctx.setLineDash([6 * px, 4 * px]);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // Ctrl / Shift + ドラッグの範囲選択枠
   if (selectGesture?.marquee) {
     const m = selectGesture.marquee;
@@ -1024,6 +1104,7 @@ function updateCanvasRender(): void {
   }
 
   drawManualEdgeHandles(ctx);
+  drawBoxHandles(ctx);
 }
 
 /** 選択中の黒塗り（並びは選んだ順）。 */
@@ -1040,7 +1121,9 @@ function selectionBounds(boxes: RedactBox[]): RedactBox["rect"] | null {
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
-  for (const { rect } of boxes) {
+  for (const box of boxes) {
+    // 回転した黒塗りは、はみ出す角まで含める
+    const rect = boxBounds(box);
     minX = Math.min(minX, rect.x);
     minY = Math.min(minY, rect.y);
     maxX = Math.max(maxX, rect.x + rect.width);
@@ -1067,11 +1150,19 @@ function showBoxEditorPopover(opts: { preserveFields?: boolean; keepPosition?: b
   boxEditorPopover.style.display = "block";
   canvasViewport.classList.add("editor-open");
   const draftHint = document.getElementById("popoverDraftHint");
-  if (draftHint) draftHint.hidden = isMulti || !(boxes[0].isManual && appState.getState().mode === "draw");
+  if (draftHint) {
+    draftHint.hidden = isMulti;
+    draftHint.textContent = appState.getState().mode === "draw"
+      ? "白い丸をドラッグすると大きさを、青い丸で角度を変えられます。"
+      : "白い丸をドラッグすると大きさを、青い丸で角度を変えられます。中をドラッグすると移動します。";
+  }
   syncPopoverSelectionUi(boxes);
 
+  // つまみを出している黒塗りは、つまみまで隠れていないかも確かめる
+  const handleMargin = !isMulti && transformTargetBox() ? ROTATE_HANDLE_OFFSET_PX + 10 : 0;
   const keep =
-    opts.keepPosition && wasOpen && !boxEditorPopover.classList.contains("is-docked") && !boxes.some(isBoxHiddenByPopover);
+    opts.keepPosition && wasOpen && !boxEditorPopover.classList.contains("is-docked") &&
+    !boxes.some((box) => isBoxHiddenByPopover(box, handleMargin));
 
   // 狭い画面では編集パネルを下端に固定し、上の画像を見えるようにする
   if (window.matchMedia("(max-width: 768px)").matches) {
@@ -1096,17 +1187,28 @@ function showBoxEditorPopover(opts: { preserveFields?: boolean; keepPosition?: b
     const popoverW = boxEditorPopover.offsetWidth || 290;
     const popoverH = boxEditorPopover.offsetHeight || 260;
 
-    // デフォルトはボックス上部に配置、上部に余白がなければ下部に配置
-    let left = boxLeft + boxW / 2 - popoverW / 2;
-    let top = boxTop - popoverH - 12;
-
-    if (top < 12) {
-      top = boxTop + boxH + 12;
-    }
-
-    // 画面枠内に収まるよう制限
-    left = Math.max(12, Math.min(vRect.width - popoverW - 12, left));
-    top = Math.max(12, Math.min(vRect.height - popoverH - 12, top));
+    // 黒塗りの上・下・右・左の順に、黒塗りとつまみに重ならない場所を探す。
+    // 1件だけ選んでいるときは、外側に出る回転つまみの分も空ける。
+    const gap = !isMulti && transformTargetBox() ? ROTATE_HANDLE_OFFSET_PX + 18 : 12;
+    const avoid = { left: boxLeft - gap, top: boxTop - gap, right: boxLeft + boxW + gap, bottom: boxTop + boxH + gap };
+    const clampLeft = (value: number) => Math.max(12, Math.min(vRect.width - popoverW - 12, value));
+    const clampTop = (value: number) => Math.max(12, Math.min(vRect.height - popoverH - 12, value));
+    const candidates = [
+      { left: boxLeft + boxW / 2 - popoverW / 2, top: avoid.top - popoverH },
+      { left: boxLeft + boxW / 2 - popoverW / 2, top: avoid.bottom },
+      { left: avoid.right, top: boxTop + boxH / 2 - popoverH / 2 },
+      { left: avoid.left - popoverW, top: boxTop + boxH / 2 - popoverH / 2 }
+    ].map((c) => ({ left: clampLeft(c.left), top: clampTop(c.top) }));
+    const overlapWithBox = (c: { left: number; top: number }) => {
+      const w = Math.min(c.left + popoverW, avoid.right) - Math.max(c.left, avoid.left);
+      const h = Math.min(c.top + popoverH, avoid.bottom) - Math.max(c.top, avoid.top);
+      return w > 0 && h > 0 ? w * h : 0;
+    };
+    // 重ならない候補がなければ、重なりがいちばん小さい場所にする
+    const best = candidates.find((c) => overlapWithBox(c) === 0) ??
+      candidates.reduce((a, b) => (overlapWithBox(b) < overlapWithBox(a) ? b : a));
+    const left = best.left;
+    const top = best.top;
 
     boxEditorPopover.style.left = `${Math.round(left)}px`;
     boxEditorPopover.style.top = `${Math.round(top)}px`;
@@ -1157,6 +1259,15 @@ function syncPopoverFields(boxes: RedactBox[], keepTypedLabel = false): void {
   }
   if (popoverToggleText) {
     popoverToggleText.textContent = boxes.some((box) => box.enabled) ? "保護を一時解除" : "保護を再適用";
+  }
+  syncPopoverShapeButtons(boxes);
+}
+
+/** 「形」のボタンを、選んでいる黒塗りの形に合わせる。形がバラバラならどちらも選ばない。 */
+function syncPopoverShapeButtons(boxes: RedactBox[]): void {
+  const shapes = new Set(boxes.map((box) => box.shape ?? "rect"));
+  for (const btn of popoverShapeButtons) {
+    btn.classList.toggle("active", shapes.size === 1 && shapes.has(btn.dataset.boxShape as BoxShape));
   }
 }
 
@@ -1429,6 +1540,15 @@ function closeBoxEditor(): void {
 
 function syncDrawCursor(): void {
   if (!renderCanvas) return;
+  if (boxGesture) {
+    const origin = boxGesture.origins.get(boxGesture.ids[0]);
+    renderCanvas.style.cursor = boxGesture.kind === "move"
+      ? "move"
+      : boxGesture.kind === "rotate"
+        ? "grabbing"
+        : cursorForHandle(boxGesture.handle ?? "se", origin?.rotation ?? 0);
+    return;
+  }
   if (edgeAdjust) {
     renderCanvas.style.cursor = "ew-resize";
     return;
@@ -1438,7 +1558,7 @@ function syncDrawCursor(): void {
     return;
   }
   const mode = appState.getState().mode;
-  renderCanvas.style.cursor = mode === "draw" || mode === "shape" ? "crosshair" : "default";
+  renderCanvas.style.cursor = mode === "draw" || mode === "shape" || mode === "face" ? "crosshair" : "default";
 }
 
 function beginPan(clientX: number, clientY: number): void {
@@ -1501,6 +1621,435 @@ function stopPanInertia(): void {
   panInertiaFrame = null;
 }
 
+// ==========================================
+// 黒塗りのつまみ操作（大きさ・角度・移動）
+// ==========================================
+
+function isCoarsePointer(): boolean {
+  return window.matchMedia("(pointer: coarse)").matches;
+}
+
+/** つまみの見た目の半径（画面px）。指で触る端末では大きくする。 */
+function handleRadiusPx(): number {
+  return isCoarsePointer() ? 9 : 6;
+}
+
+/** つまみを掴める距離（画面px）。 */
+function handleHitRadiusPx(): number {
+  return isCoarsePointer() ? 22 : 11;
+}
+
+/** 小さな黒塗りでも、つまみ同士がこれ以上近づかないようにする半径（画面px）。 */
+function handleSpacingPx(): number {
+  return isCoarsePointer() ? 22 : 14;
+}
+
+/** つまみで変形できる黒塗り。1件だけ選んでいるとき、そのモードで編集できる黒塗り。 */
+function transformTargetBox(): RedactBox | null {
+  const state = appState.getState();
+  if (!state.sourceImage || state.isComparing || isPerspectiveMode) return null;
+  if (state.mode !== "select" && state.mode !== "face" && state.mode !== "draw") return null;
+  if (state.selectedBoxIds.length !== 1) return null;
+  return state.boxes.find((box) => box.id === state.selectedBoxIds[0]) ?? null;
+}
+
+function handleLayoutFor(box: RedactBox): HandlePosition[] {
+  return computeHandleLayout(box, {
+    minHalf: screenToImageLength(handleSpacingPx()),
+    rotateOffset: screenToImageLength(ROTATE_HANDLE_OFFSET_PX),
+    bounds: { width: renderCanvas.width, height: renderCanvas.height },
+    inset: screenToImageLength(handleRadiusPx() + 2)
+  });
+}
+
+/**
+ * 押した場所にある、選択中の黒塗りのつまみ。
+ * 黒塗りの内側では掴める距離を狭め、小さな黒塗りでも中を押せば移動できるようにする。
+ */
+function handleAt(x: number, y: number): { box: RedactBox; handle: BoxHandle } | null {
+  const box = transformTargetBox();
+  if (!box) return null;
+  const inside = isPointInBox(box, x, y);
+  const radius = screenToImageLength(inside ? handleRadiusPx() + 4 : handleHitRadiusPx());
+  const handle = hitTestHandle(handleLayoutFor(box), x, y, radius);
+  return handle ? { box, handle } : null;
+}
+
+/** 選択中の黒塗りに、四隅・四辺のつまみと回転つまみを描く。書き出しには含めない。 */
+function drawBoxHandles(ctx: CanvasRenderingContext2D): void {
+  const box = transformTargetBox();
+  if (!box) return;
+  const layout = handleLayoutFor(box);
+  const px = screenToImageLength(1);
+  const r = handleRadiusPx() * px;
+  const { x, y, width, height } = box.rect;
+  ctx.save();
+
+  // 楕円や回転した黒塗りでも、つまみの並ぶ枠が分かるよう点線で囲む
+  ctx.save();
+  ctx.translate(x + width / 2, y + height / 2);
+  ctx.rotate(((box.rotation ?? 0) * Math.PI) / 180);
+  ctx.setLineDash([5 * px, 4 * px]);
+  ctx.strokeStyle = "rgba(56, 189, 248, 0.95)";
+  ctx.lineWidth = 1.3 * px;
+  ctx.strokeRect(-width / 2, -height / 2, width, height);
+  ctx.restore();
+
+  // 回転つまみは、近いほうの辺の中央と線でつなぐ
+  const rotateHandle = layout.find((h) => h.kind === "rotate");
+  if (rotateHandle) {
+    const anchors = layout.filter((h) => h.kind === "n" || h.kind === "s");
+    const anchor = anchors.reduce((best, h) =>
+      Math.hypot(h.x - rotateHandle.x, h.y - rotateHandle.y) < Math.hypot(best.x - rotateHandle.x, best.y - rotateHandle.y) ? h : best
+    );
+    ctx.beginPath();
+    ctx.moveTo(anchor.x, anchor.y);
+    ctx.lineTo(rotateHandle.x, rotateHandle.y);
+    ctx.setLineDash([]);
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.95)";
+    ctx.lineWidth = 1.5 * px;
+    ctx.stroke();
+  }
+
+  ctx.setLineDash([]);
+  ctx.shadowColor = "rgba(0, 0, 0, 0.45)";
+  ctx.shadowBlur = 3 * px;
+  for (const h of layout) {
+    const isRotate = h.kind === "rotate";
+    ctx.beginPath();
+    ctx.arc(h.x, h.y, isRotate ? r * 1.25 : r, 0, Math.PI * 2);
+    ctx.fillStyle = isRotate ? "#0284c7" : "#ffffff";
+    ctx.fill();
+    ctx.lineWidth = 1.8 * px;
+    ctx.strokeStyle = isRotate ? "#ffffff" : "#0284c7";
+    ctx.stroke();
+  }
+  // 回転つまみの中に、回す向きの矢印を描く
+  if (rotateHandle) {
+    ctx.shadowColor = "transparent";
+    const rr = r * 0.6;
+    ctx.beginPath();
+    ctx.arc(rotateHandle.x, rotateHandle.y, rr, -Math.PI * 0.8, Math.PI * 0.45);
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.4 * px;
+    ctx.stroke();
+    const tipAngle = Math.PI * 0.45;
+    const tx = rotateHandle.x + Math.cos(tipAngle) * rr;
+    const ty = rotateHandle.y + Math.sin(tipAngle) * rr;
+    ctx.beginPath();
+    ctx.moveTo(tx, ty);
+    ctx.lineTo(tx + 2.6 * px, ty - 2.2 * px);
+    ctx.lineTo(tx - 1.2 * px, ty - 3.2 * px);
+    ctx.closePath();
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function beginBoxGesture(
+  kind: BoxGesture["kind"],
+  handle: BoxHandle | null,
+  ids: string[],
+  clickedId: string | null,
+  x: number,
+  y: number,
+  clientX: number,
+  clientY: number
+): void {
+  stopPanInertia();
+  const byId = new Map(appState.getState().boxes.map((box) => [box.id, box]));
+  const origins = new Map<string, RedactBox>();
+  for (const id of ids) {
+    const box = byId.get(id);
+    if (box) origins.set(id, { ...box, rect: { ...box.rect } });
+  }
+  if (origins.size === 0) return;
+  boxGesture = { kind, handle, ids: [...origins.keys()], clickedId, startX: x, startY: y, clientX, clientY, origins, moved: false };
+  renderCanvas.classList.add("is-interacting");
+  syncDrawCursor();
+}
+
+function moveBoxGesture(x: number, y: number, clientX: number, clientY: number, shiftKey: boolean): void {
+  const gesture = boxGesture;
+  if (!gesture) return;
+  if (!gesture.moved) {
+    // 押しただけ（タップ）と区別するため、少し動いてから変形を始める
+    const slop = gesture.kind === "move" ? (isCoarsePointer() ? 8 : 4) : 2;
+    if (Math.hypot(clientX - gesture.clientX, clientY - gesture.clientY) < slop) return;
+    gesture.moved = true;
+    // 動かしている間は、編集パネルを半透明にして下の画像を見えるようにする
+    boxEditorPopover?.classList.add("is-pass-through");
+  }
+  const dx = x - gesture.startX;
+  const dy = y - gesture.startY;
+  if (gesture.kind === "move") {
+    appState.updateBoxes(gesture.ids, (box) => {
+      const origin = gesture.origins.get(box.id);
+      return origin ? { rect: { ...origin.rect, x: origin.rect.x + dx, y: origin.rect.y + dy } } : null;
+    }, false);
+    return;
+  }
+  const id = gesture.ids[0];
+  const origin = gesture.origins.get(id);
+  if (!origin) return;
+  if (gesture.kind === "rotate") {
+    const rotation = rotateBoxFromDrag(origin, origin.rotation ?? 0, { x: gesture.startX, y: gesture.startY }, { x, y }, {
+      step: shiftKey ? 15 : undefined
+    });
+    appState.updateBox(id, { rotation, keepRotation: true }, false);
+  } else if (gesture.handle && gesture.handle !== "rotate") {
+    const rect = resizeBoxRect(origin, gesture.handle, dx, dy, {
+      minSize: Math.max(4, screenToImageLength(8)),
+      keepAspect: shiftKey
+    });
+    appState.updateBox(id, { rect }, false);
+  }
+}
+
+function endBoxGesture(): void {
+  const gesture = boxGesture;
+  boxGesture = null;
+  renderCanvas.classList.remove("is-interacting");
+  boxEditorPopover?.classList.remove("is-pass-through");
+  if (!gesture) return;
+  if (gesture.moved) {
+    // ドラッグ中の途中経過は記録せず、離したときの1段だけを「戻す」に残す
+    appState.commitHistory();
+    refreshRedactedTextPreview();
+    if (boxEditorPopover && boxEditorPopover.style.display !== "none") {
+      showBoxEditorPopover({ preserveFields: true, keepPosition: true });
+    }
+  } else if (gesture.kind === "move" && gesture.clickedId) {
+    // 動かさずに離したらタップ。その黒塗り1件の編集パネルを開く
+    const box = appState.getState().boxes.find((item) => item.id === gesture.clickedId);
+    const popoverOpen = !!boxEditorPopover && boxEditorPopover.style.display !== "none";
+    if (box && (gesture.ids.length > 1 || !popoverOpen)) openBoxEditor(box);
+  }
+  syncDrawCursor();
+  updateCanvasRender();
+}
+
+/** 2本指の操作などで打ち切られたとき。動かしかけた黒塗りは元に戻す。 */
+function cancelBoxGesture(): void {
+  const gesture = boxGesture;
+  boxGesture = null;
+  renderCanvas.classList.remove("is-interacting");
+  boxEditorPopover?.classList.remove("is-pass-through");
+  if (!gesture?.moved) return;
+  appState.updateBoxes(gesture.ids, (box) => {
+    const origin = gesture.origins.get(box.id);
+    return origin ? { rect: origin.rect, rotation: origin.rotation, keepRotation: origin.keepRotation } : null;
+  }, false);
+}
+
+/**
+ * 選択/移動・顔隠しモードで押したとき。つまみなら変形、黒塗りなら選んで移動の準備をする。
+ * 何もない場所なら false を返し、呼び出し側がパンや新しい図形を始める。
+ */
+function beginBoxPointer(x: number, y: number, clientX: number, clientY: number): boolean {
+  const hit = handleAt(x, y);
+  if (hit) {
+    beginBoxGesture(hit.handle === "rotate" ? "rotate" : "resize", hit.handle, [hit.box.id], null, x, y, clientX, clientY);
+    return true;
+  }
+  const state = appState.getState();
+  const box = findBoxAtPosition(state.boxes, x, y);
+  if (!box) return false;
+  const inSelection = state.selectedBoxIds.includes(box.id);
+  if (!inSelection) {
+    // 別の黒塗りを押したら、前の黒塗りの編集パネルは閉じる（離したときに開き直す）
+    hideBoxEditorPopover();
+    appState.setSelectedBoxId(box.id);
+  }
+  // 複数選択の中の1件を押したときは、選んでいる全件をいっしょに動かす
+  const ids = inSelection ? [...appState.getState().selectedBoxIds] : [box.id];
+  beginBoxGesture("move", null, ids, box.id, x, y, clientX, clientY);
+  return true;
+}
+
+// ==========================================
+// 顔隠しモード（楕円・四角を自由に置く）
+// ==========================================
+
+function faceDrawRect(draw: NonNullable<typeof faceDraw>): RedactBox["rect"] {
+  return {
+    x: Math.min(draw.startX, draw.x),
+    y: Math.min(draw.startY, draw.y),
+    width: Math.abs(draw.x - draw.startX),
+    height: Math.abs(draw.y - draw.startY)
+  };
+}
+
+function beginFaceDraw(x: number, y: number, clientX: number, clientY: number): void {
+  stopPanInertia();
+  faceDraw = { startX: x, startY: y, clientX, clientY, x, y, active: false };
+}
+
+/** Shift を押しながらなら、正円・正方形にする。 */
+function moveFaceDraw(x: number, y: number, clientX: number, clientY: number, shiftKey: boolean): void {
+  const draw = faceDraw;
+  if (!draw) return;
+  if (!draw.active) {
+    const slop = isCoarsePointer() ? GESTURE_SLOP_PX : 4;
+    if (Math.hypot(clientX - draw.clientX, clientY - draw.clientY) < slop) return;
+    draw.active = true;
+    dismissBoxEditor();
+    renderCanvas.classList.add("is-interacting");
+  }
+  if (shiftKey) {
+    const size = Math.max(Math.abs(x - draw.startX), Math.abs(y - draw.startY));
+    x = draw.startX + (Math.sign(x - draw.startX) || 1) * size;
+    y = draw.startY + (Math.sign(y - draw.startY) || 1) * size;
+  }
+  draw.x = x;
+  draw.y = y;
+  updateCanvasRender();
+}
+
+function endFaceDraw(): void {
+  const draw = faceDraw;
+  faceDraw = null;
+  renderCanvas.classList.remove("is-interacting");
+  if (!draw) return;
+  if (draw.active) {
+    const rect = faceDrawRect(draw);
+    const min = screenToImageLength(12);
+    if (rect.width >= min && rect.height >= min) addFaceShape(rect);
+    updateCanvasRender();
+    return;
+  }
+  // タップ：何か選んでいれば選択を外すだけ。何も選んでいなければ、その場所に楕円（四角）を置く
+  if (appState.getState().selectedBoxIds.length > 0) {
+    closeBoxEditor();
+    return;
+  }
+  addFaceShape(defaultFaceRect(draw.startX, draw.startY));
+}
+
+/** タップで置く楕円の大きさ。画像の短辺の 14% を目安に、画面上で小さすぎないようにする。 */
+function defaultFaceRect(cx: number, cy: number): RedactBox["rect"] {
+  const width = Math.max(screenToImageLength(48), Math.min(renderCanvas.width, renderCanvas.height) * 0.14);
+  const height = width * 1.25;
+  return { x: cx - width / 2, y: cy - height / 2, width, height };
+}
+
+function makeFaceBox(
+  rect: RedactBox["rect"],
+  shape: BoxShape,
+  opts: { rotation?: number; confidence?: number; auto?: boolean } = {}
+): RedactBox {
+  const rotation = opts.rotation && Math.abs(opts.rotation) >= 0.1 ? opts.rotation : undefined;
+  return {
+    id: `face-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    type: "face",
+    label: "顔",
+    reason: opts.auto ? "顔の自動検出" : "ユーザー指定 (顔)",
+    rect: { ...rect },
+    rotation,
+    keepRotation: rotation !== undefined ? true : undefined,
+    shape,
+    enabled: true,
+    // 再解析や「全解除」以外では消えないよう、手で足した黒塗りと同じ扱いにする
+    isManual: true,
+    confidence: opts.confidence
+  };
+}
+
+/** 囲んだ（タップした）場所に楕円・四角を足し、すぐにつまみで直せるよう選んだ状態にする。 */
+function addFaceShape(rect: RedactBox["rect"]): void {
+  const box = makeFaceBox(rect, currentFaceShape);
+  appState.addBoxes([box], box.id);
+  refreshRedactedTextPreview();
+}
+
+/** 選んでいる黒塗りの形（四角・楕円）を変える。 */
+function applyBoxShape(shape: BoxShape): void {
+  const ids = appState.getState().selectedBoxIds;
+  if (ids.length === 0) return;
+  appState.updateBoxes(ids, (box) => ((box.shape ?? "rect") === shape ? null : { shape }));
+  syncPopoverShapeButtons(selectedBoxes());
+  updateCanvasRender();
+}
+
+/** 顔隠しバー（形のボタン・自動検出ボタン）の見た目を今の状態に合わせる。 */
+function syncFaceBar(): void {
+  if (!faceBar) return;
+  faceBar.querySelectorAll<HTMLButtonElement>("[data-face-shape]").forEach((btn) =>
+    btn.classList.toggle("active", btn.dataset.faceShape === currentFaceShape)
+  );
+  if (btnFaceAutoDetect) {
+    btnFaceAutoDetect.disabled = faceDetectRunning || !appState.getState().sourceImage;
+  }
+}
+
+function overlapRatio(a: RedactBox["rect"], b: RedactBox["rect"]): number {
+  const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  if (w <= 0 || h <= 0) return 0;
+  return (w * h) / Math.min(a.width * a.height, b.width * b.height);
+}
+
+/**
+ * 写真の顔を端末内で探し、楕円で隠す。すでに隠してある顔には重ねない。
+ * 初回だけ検出用データを読み込む（以後はブラウザに保存したものを使う）。
+ */
+async function runFaceAutoDetect(): Promise<void> {
+  const image = appState.getState().sourceImage;
+  if (!image) {
+    showToast("先に写真を撮影または選択してください");
+    return;
+  }
+  if (faceDetectRunning) return;
+  if (analysisRunning) {
+    showToast("文字の検出が終わってから、もう一度お試しください");
+    return;
+  }
+  faceDetectRunning = true;
+  syncFaceBar();
+  const revision = analysisRevision;
+  dismissBoxEditor();
+  appState.setAnalyzing(true, "顔を探しています", 0.02);
+  try {
+    const faces = await detectFaces(image, (status, progress) => {
+      if (appState.getState().sourceImage === image) appState.setAnalyzing(true, status, progress);
+    });
+    if (appState.getState().sourceImage !== image || revision !== analysisRevision) return;
+    const covered = appState.getState().boxes
+      .filter((box) => box.type === "face" || box.type === "avatar" || box.shape === "ellipse")
+      .map((box) => boxBounds(box));
+    const added = faces
+      .filter((face) => !covered.some((rect) => overlapRatio(rect, face.rect) > 0.4))
+      .map((face) => makeFaceBox(face.rect, "ellipse", { rotation: face.rotation, confidence: face.score, auto: true }));
+    appState.addBoxes(added);
+    refreshRedactedTextPreview();
+    if (added.length > 0) {
+      showToast(`顔を ${added.length} 件隠しました。見落としがないか確認し、ずれは白い丸で直せます`, 6000);
+    } else if (faces.length > 0) {
+      showToast("見つかった顔は、すでに隠れています");
+    } else {
+      showToast("顔は見つかりませんでした。ドラッグで囲むか、タップで楕円を置いて隠せます", 5500);
+    }
+  } catch (err) {
+    console.error("Face detection failed:", err);
+    showToast("顔の検出に失敗しました。初回は通信できる状態でお試しください。ドラッグで囲んで隠すこともできます", 6500);
+  } finally {
+    faceDetectRunning = false;
+    appState.setAnalyzing(false);
+    syncFaceBar();
+  }
+}
+
+/** 選んでいる黒塗りをすべて消す（編集パネルの削除・Delete キー）。 */
+function deleteSelectedBoxes(): void {
+  const ids = [...appState.getState().selectedBoxIds];
+  if (ids.length === 0) return;
+  appState.removeBoxes(ids);
+  refreshRedactedTextPreview();
+  showToast(ids.length > 1 ? `🗑️ ${ids.length}件の黒塗りを削除しました` : "🗑️ 黒塗りを削除しました");
+  closeBoxEditor();
+}
+
 /** 黒塗追加中に、手で引いた黒塗りの左右の端（丸いつまみ）に触れているか。 */
 function manualEdgeAt(x: number, y: number): { box: RedactBox; edge: "start" | "end" } | null {
   const view = renderCanvas.getBoundingClientRect();
@@ -1509,7 +2058,7 @@ function manualEdgeAt(x: number, y: number): { box: RedactBox; edge: "start" | "
   let best: { box: RedactBox; edge: "start" | "end" } | null = null;
   let bestDist = Infinity;
   for (const box of appState.getState().boxes) {
-    if (!box.isManual) continue;
+    if (!isLineStroke(box)) continue;
     const rect = box.rect;
     // 上下はその黒塗りの行の中だけ。すぐ下の行から引き始めた線が、端のつまみを掴まないようにする。
     const padY = Math.min(4 * scale, rect.height * 0.25);
@@ -1575,20 +2124,21 @@ function updateSelectedBoxVertical(next: (rect: RedactBox["rect"]) => { y: numbe
   refreshRedactedTextPreview();
   // 編集パネルは基本動かさない。連打中にボタンの位置がずれて押せなくなるのを防ぐ。
   // ただし黒塗りがパネルの下に隠れるときだけ、見える位置へ置き直す。
-  if (selectedBoxes().some(isBoxHiddenByPopover)) showBoxEditorPopover({ preserveFields: true });
+  if (selectedBoxes().some((box) => isBoxHiddenByPopover(box))) showBoxEditorPopover({ preserveFields: true });
 }
 
-/** 黒塗りが編集パネルと重なって隠れているか（画面上の位置で判定）。 */
-function isBoxHiddenByPopover(box: RedactBox): boolean {
+/** 黒塗りが編集パネルと重なって隠れているか（画面上の位置で判定）。marginPx だけ外側も含める。 */
+function isBoxHiddenByPopover(box: RedactBox, marginPx = 0): boolean {
   if (!boxEditorPopover || boxEditorPopover.style.display === "none" || !renderCanvas) return false;
   const cRect = renderCanvas.getBoundingClientRect();
   const pRect = boxEditorPopover.getBoundingClientRect();
   const scaleX = cRect.width / (renderCanvas.width || 1);
   const scaleY = cRect.height / (renderCanvas.height || 1);
-  const left = cRect.left + box.rect.x * scaleX;
-  const top = cRect.top + box.rect.y * scaleY;
-  const right = left + box.rect.width * scaleX;
-  const bottom = top + box.rect.height * scaleY;
+  const bounds = boxBounds(box);
+  const left = cRect.left + bounds.x * scaleX - marginPx;
+  const top = cRect.top + bounds.y * scaleY - marginPx;
+  const right = cRect.left + (bounds.x + bounds.width) * scaleX + marginPx;
+  const bottom = cRect.top + (bounds.y + bounds.height) * scaleY + marginPx;
   return left < pRect.right && right > pRect.left && top < pRect.bottom && bottom > pRect.top;
 }
 
@@ -1638,18 +2188,25 @@ function endEdgeAdjust(): void {
   updateCanvasRender();
 }
 
+/** 黒塗追加で引いた線（顔隠しの楕円・四角は含めない）。 */
+function isLineStroke(box: RedactBox): boolean {
+  return !!box.isManual && box.type !== "face" && box.shape !== "ellipse";
+}
+
 /** 黒塗追加中は、手で引いた黒塗りの両端に長さ調整のつまみを出す。 */
 function drawManualEdgeHandles(ctx: CanvasRenderingContext2D): void {
   const state = appState.getState();
   if (state.mode !== "draw") return;
   const zoom = Math.max(0.5, state.zoom);
   const radius = Math.max(4.5, 7 / zoom);
+  // 選んでいる黒塗りには、四隅・四辺のつまみを別に描く
+  const target = transformTargetBox();
   ctx.save();
   ctx.fillStyle = "#ffffff";
   ctx.strokeStyle = "#0284c7";
   ctx.lineWidth = Math.max(1.5, 2.2 / zoom);
   for (const box of state.boxes) {
-    if (!box.isManual) continue;
+    if (!isLineStroke(box) || box.id === target?.id) continue;
     const { x, y, width, height } = box.rect;
     for (const cx of [x, x + width]) {
       ctx.beginPath();
@@ -1790,7 +2347,7 @@ function commitManualStroke(
   snap: SnapResult | null
 ): void {
   const joined = appState.getState().boxes.filter(
-    (box) => box.isManual && rectsShareRedactionLine(box.rect, rect, STROKE_JOIN_GAP)
+    (box) => isLineStroke(box) && rectsShareRedactionLine(box.rect, rect, STROKE_JOIN_GAP)
   );
   if (joined.length === 0) {
     appState.addManualBox(rect, rotationForManualStroke(snap), false);
@@ -1821,6 +2378,8 @@ function finishManualStroke(): void {
 function abortCanvasGesture(): void {
   cancelDrawGesture();
   shapeGesture = null;
+  cancelBoxGesture();
+  faceDraw = null;
   if (edgeAdjust) endEdgeAdjust();
   isDrawing = false;
   isRectDrawing = false;
@@ -1858,6 +2417,13 @@ function syncUiWithState(state: AppState): void {
   const selectOn = state.mode === "select";
   const drawOn = state.mode === "draw";
   const shapeOn = state.mode === "shape";
+  const faceOn = state.mode === "face";
+  toolFaceMode?.classList.toggle("active", faceOn);
+  toolFaceMode?.setAttribute("aria-pressed", faceOn ? "true" : "false");
+  btnMobileFace?.classList.toggle("active", faceOn);
+  btnMobileFace?.setAttribute("aria-pressed", faceOn ? "true" : "false");
+  if (faceBar) faceBar.hidden = !(faceOn && state.sourceImage);
+  if (btnFaceAutoDetect) btnFaceAutoDetect.disabled = faceDetectRunning || !state.sourceImage;
   toolShapeMode?.classList.toggle("active", shapeOn);
   toolShapeMode?.setAttribute("aria-pressed", shapeOn ? "true" : "false");
   btnMobileShape?.classList.toggle("active", shapeOn);
@@ -1872,7 +2438,8 @@ function syncUiWithState(state: AppState): void {
   btnMobileDraw?.classList.toggle("active", drawOn);
   btnMobileSelect?.setAttribute("aria-pressed", selectOn ? "true" : "false");
   btnMobileDraw?.setAttribute("aria-pressed", drawOn ? "true" : "false");
-  const hintAdd = !!state.sourceImage && !drawOn;
+  // 黒塗追加を促す点滅。顔隠しで写真を扱っている間は邪魔になるので止める
+  const hintAdd = !!state.sourceImage && !drawOn && !faceOn;
   toolDrawMode.classList.toggle("add-hint", hintAdd);
   btnMobileDraw?.classList.toggle("add-hint", hintAdd);
 
@@ -2293,6 +2860,31 @@ function initEvents(): void {
     }
   });
   btnMobileShape?.addEventListener("click", () => toolShapeMode?.click());
+
+  // 顔隠しモード：楕円・四角を自由に置き、つまみで大きさや角度を変える。顔の自動検出もここから。
+  toolFaceMode?.addEventListener("click", () => {
+    const wasFace = appState.getState().mode === "face";
+    cancelDrawGesture();
+    dismissBoxEditor();
+    appState.setSelectedAnnotationId(null);
+    appState.setMode("face");
+    syncFaceBar();
+    syncDrawCursor();
+    if (!wasFace && !faceHintShown && appState.getState().sourceImage) {
+      faceHintShown = true;
+      showToast("ドラッグで囲む・タップで楕円を置いて隠せます。「✨ 顔を自動で隠す」で顔をまとめて探せます", 5000);
+    }
+  });
+  btnMobileFace?.addEventListener("click", () => toolFaceMode?.click());
+  faceBar?.querySelectorAll<HTMLButtonElement>("[data-face-shape]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      currentFaceShape = btn.dataset.faceShape === "rect" ? "rect" : "ellipse";
+      syncFaceBar();
+      // 選んでいる黒塗りがあれば、その形も変える
+      applyBoxShape(currentFaceShape);
+    })
+  );
+  btnFaceAutoDetect?.addEventListener("click", () => void runFaceAutoDetect());
   shapeBar?.querySelectorAll<HTMLButtonElement>("[data-kind]").forEach((btn) =>
     btn.addEventListener("click", () => applyShapeSetting({ kind: btn.dataset.kind as ShapeKind }))
   );
@@ -2347,6 +2939,9 @@ function initEvents(): void {
     btnPopoverMoveDown?.addEventListener("click", () => moveBoxVertically(1));
     btnPopoverFontSmaller?.addEventListener("click", () => adjustBoxLabelScale(-1));
     btnPopoverFontLarger?.addEventListener("click", () => adjustBoxLabelScale(1));
+    for (const btn of popoverShapeButtons) {
+      btn.addEventListener("click", () => applyBoxShape(btn.dataset.boxShape === "ellipse" ? "ellipse" : "rect"));
+    }
 
     // 保護の一時解除/再適用
     if (btnPopoverToggle) {
@@ -2383,16 +2978,7 @@ function initEvents(): void {
     }
 
     // 黒塗りの完全削除
-    if (btnPopoverDelete) {
-      btnPopoverDelete.addEventListener("click", () => {
-        const ids = [...appState.getState().selectedBoxIds];
-        if (ids.length === 0) return;
-        appState.removeBoxes(ids);
-        refreshRedactedTextPreview();
-        showToast(ids.length > 1 ? `🗑️ ${ids.length}件の黒塗りを削除しました` : "🗑️ 黒塗りを削除しました");
-        closeBoxEditor();
-      });
-    }
+    btnPopoverDelete?.addEventListener("click", deleteSelectedBoxes);
 
     if (btnPopoverClose) {
       btnPopoverClose.addEventListener("click", () => {
@@ -2459,7 +3045,7 @@ function initEvents(): void {
     refreshRedactedTextPreview();
   });
   btnReset.addEventListener("click", () => {
-    if (confirm("現在の画像を閉じて新しく始めますか？")) {
+    if (confirm("画像を閉じて、最初からやり直しますか？\n（黒塗りと図形はすべて消えます）")) {
       setSourceImageAndInvalidateAnalysis(null);
     }
   });
@@ -2673,9 +3259,10 @@ function initEvents(): void {
   toggleFollowSlope.addEventListener("change", () => {
     if (!toggleFollowSlope.checked) {
       currentDetectedDeskewAngle = 0;
+      // 回転つまみや顔の検出で決めた角度は、行の傾きとは関係ないので残す
       const boxes = appState.getState().boxes;
-      if (boxes.some((box) => box.rotation && Math.abs(box.rotation) > 0.1)) {
-        appState.setBoxes(boxes.map((box) => ({ ...box, rotation: undefined })));
+      if (boxes.some((box) => !box.keepRotation && box.rotation && Math.abs(box.rotation) > 0.1)) {
+        appState.setBoxes(boxes.map((box) => (box.keepRotation ? box : { ...box, rotation: undefined })));
       }
     }
     if (lastOcrResult && appState.getState().sourceImage) {
@@ -2950,17 +3537,23 @@ function initEvents(): void {
       return;
     }
 
-    if (drawGesture || isDrawing || isPanning || edgeAdjust || shapeGesture) return;
+    if (drawGesture || isDrawing || isPanning || edgeAdjust || shapeGesture || boxGesture || faceDraw || selectGesture) return;
 
     const { x, y } = getCanvasCoordinates(e);
     if (state.mode === "shape") {
       renderCanvas.style.cursor = annotationAtPoint(x, y) ? "move" : "crosshair";
       return;
     }
+    const multi = e.ctrlKey || e.metaKey || e.shiftKey;
+    const hit = multi ? null : handleAt(x, y);
     const box = findBoxAtPosition(state.boxes, x, y);
-    if (state.mode === "select") {
-      const multi = e.ctrlKey || e.metaKey || e.shiftKey;
-      renderCanvas.style.cursor = box ? (multi ? "copy" : "pointer") : (multi ? "crosshair" : "grab");
+    const selected = !!box && state.selectedBoxIds.includes(box.id);
+    if (hit) {
+      renderCanvas.style.cursor = cursorForHandle(hit.handle, hit.box.rotation ?? 0);
+    } else if (state.mode === "select") {
+      renderCanvas.style.cursor = box ? (multi ? "copy" : selected ? "move" : "pointer") : (multi ? "crosshair" : "grab");
+    } else if (state.mode === "face") {
+      renderCanvas.style.cursor = box ? (multi ? "copy" : selected ? "move" : "pointer") : "crosshair";
     } else {
       renderCanvas.style.cursor = manualEdgeAt(x, y) ? "ew-resize" : "crosshair";
     }
@@ -3004,22 +3597,35 @@ function initEvents(): void {
 
     const { x, y } = getCanvasCoordinates(e);
 
-    if (state.mode === "select") {
+    if (state.mode === "select" || state.mode === "face") {
       // Ctrl / Shift を押しながら：クリックで選択に足す/外す、ドラッグで範囲選択
       if (e.ctrlKey || e.metaKey || e.shiftKey) {
         e.preventDefault();
         beginSelectGesture(e, x, y);
         return;
       }
-      const box = findBoxAtPosition(state.boxes, x, y);
-      if (box) {
-        openBoxEditor(box);
+      // つまみなら変形、黒塗りなら選んでドラッグで移動
+      if (beginBoxPointer(x, y, e.clientX, e.clientY)) {
+        e.preventDefault();
+        return;
+      }
+      if (state.mode === "face") {
+        // 何もない場所：ドラッグで楕円（四角）を囲む。動かさなければタップ
+        e.preventDefault();
+        beginFaceDraw(x, y, e.clientX, e.clientY);
       } else {
         dismissBoxEditor();
         // ボックス外をクリック＆ドラッグした場合はパン移動を開始
         beginPan(e.clientX, e.clientY);
       }
     } else if (state.mode === "draw") {
+      // 選んでいる黒塗りのつまみは、線を引くより優先する
+      const hit = handleAt(x, y);
+      if (hit) {
+        e.preventDefault();
+        beginBoxGesture(hit.handle === "rotate" ? "rotate" : "resize", hit.handle, [hit.box.id], null, x, y, e.clientX, e.clientY);
+        return;
+      }
       beginDrawGesture(e.clientX, e.clientY, x, y);
     } else if (state.mode === "shape") {
       e.preventDefault();
@@ -3039,6 +3645,18 @@ function initEvents(): void {
     if (selectGesture) {
       const { x, y } = getCanvasCoordinates(e);
       moveSelectGesture(e.clientX, e.clientY, x, y);
+      return;
+    }
+
+    if (boxGesture) {
+      const { x, y } = getCanvasCoordinates(e);
+      moveBoxGesture(x, y, e.clientX, e.clientY, e.shiftKey);
+      return;
+    }
+
+    if (faceDraw) {
+      const { x, y } = getCanvasCoordinates(e);
+      moveFaceDraw(x, y, e.clientX, e.clientY, e.shiftKey);
       return;
     }
 
@@ -3081,6 +3699,16 @@ function initEvents(): void {
       return;
     }
 
+    if (boxGesture) {
+      endBoxGesture();
+      return;
+    }
+
+    if (faceDraw) {
+      endFaceDraw();
+      return;
+    }
+
     if (shapeGesture) {
       endShapeGesture();
       return;
@@ -3112,6 +3740,9 @@ function initEvents(): void {
     if (e.touches.length === 2) {
       e.preventDefault();
       cancelDrawGesture();
+      cancelBoxGesture();
+      faceDraw = null;
+      renderCanvas.classList.remove("is-interacting");
       if (edgeAdjust) endEdgeAdjust();
       // 1本目の指で描き始めた図形は捨て、動かしていた図形は元の位置に戻す
       if (shapeGesture?.kind === "move" && shapeGesture.moved) {
@@ -3160,18 +3791,24 @@ function initEvents(): void {
       const { x, y } = getCanvasCoordinates(touch);
 
       if (state.mode === "select") {
-        const box = findBoxAtPosition(state.boxes, x, y);
-        if (box) {
+        if (beginBoxPointer(x, y, touch.clientX, touch.clientY)) {
           e.preventDefault();
-          openBoxEditor(box);
         } else {
           dismissBoxEditor();
           // 何もない場所をドラッグした場合はパン移動
           beginPan(touch.clientX, touch.clientY);
         }
+      } else if (state.mode === "face") {
+        e.preventDefault();
+        if (!beginBoxPointer(x, y, touch.clientX, touch.clientY)) beginFaceDraw(x, y, touch.clientX, touch.clientY);
       } else if (state.mode === "draw") {
         e.preventDefault();
-        beginDrawGesture(touch.clientX, touch.clientY, x, y);
+        const hit = handleAt(x, y);
+        if (hit) {
+          beginBoxGesture(hit.handle === "rotate" ? "rotate" : "resize", hit.handle, [hit.box.id], null, x, y, touch.clientX, touch.clientY);
+        } else {
+          beginDrawGesture(touch.clientX, touch.clientY, x, y);
+        }
       } else if (state.mode === "shape") {
         e.preventDefault();
         beginShapeGesture(x, y);
@@ -3211,6 +3848,20 @@ function initEvents(): void {
       const { x, y } = getCanvasCoordinates(touch);
       perspectiveCorners[activeCornerKey] = { x, y };
       updateCanvasRender();
+      return;
+    }
+
+    if (boxGesture) {
+      e.preventDefault();
+      const { x, y } = getCanvasCoordinates(touch);
+      moveBoxGesture(x, y, touch.clientX, touch.clientY, false);
+      return;
+    }
+
+    if (faceDraw) {
+      e.preventDefault();
+      const { x, y } = getCanvasCoordinates(touch);
+      moveFaceDraw(x, y, touch.clientX, touch.clientY, false);
       return;
     }
 
@@ -3258,6 +3909,16 @@ function initEvents(): void {
         activeCornerKey = null;
         updateCanvasRender();
       }
+      return;
+    }
+
+    if (boxGesture) {
+      endBoxGesture();
+      return;
+    }
+
+    if (faceDraw) {
+      endFaceDraw();
       return;
     }
 
@@ -3474,16 +4135,18 @@ function initPwaAndStorageManager(): void {
   const btnClear = document.getElementById("btnClearModelCaches") as HTMLButtonElement | null;
   const storageTotalBytes = document.getElementById("storageTotalBytes") as HTMLSpanElement | null;
   const statusOcrCache = document.getElementById("statusOcrCache") as HTMLSpanElement | null;
+  const statusFaceCache = document.getElementById("statusFaceCache") as HTMLSpanElement | null;
 
-  const setOcrBadge = (text: string, tone: "ok" | "muted", title: string) => {
-    if (!statusOcrCache) return;
+  const setBadge = (badge: HTMLSpanElement | null, text: string, tone: "ok" | "muted", title: string) => {
+    if (!badge) return;
     const rgb = tone === "ok" ? "16, 185, 129" : "148, 163, 184";
-    statusOcrCache.textContent = text;
-    statusOcrCache.title = title;
-    statusOcrCache.style.color = tone === "ok" ? "#10b981" : "var(--text-dim)";
-    statusOcrCache.style.background = `rgba(${rgb}, 0.15)`;
-    statusOcrCache.style.borderColor = `rgba(${rgb}, 0.3)`;
+    badge.textContent = text;
+    badge.title = title;
+    badge.style.color = tone === "ok" ? "#10b981" : "var(--text-dim)";
+    badge.style.background = `rgba(${rgb}, 0.15)`;
+    badge.style.borderColor = `rgba(${rgb}, 0.3)`;
   };
+  const setOcrBadge = (text: string, tone: "ok" | "muted", title: string) => setBadge(statusOcrCache, text, tone, title);
 
   const updateStorageStats = async () => {
     if (!storageTotalBytes) return;
@@ -3500,6 +4163,14 @@ function initPwaAndStorageManager(): void {
       setOcrBadge("一部のみ保存", "muted", `保存済みの言語: ${ocr.languages.join(", ")}。不足分は次回の解析時に取得します。`);
     } else {
       setOcrBadge("未取得", "muted", "画像を解析すると自動で取得し、ブラウザに保存します。");
+    }
+
+    const face = stats.models.face;
+    if (face.isCached) {
+      setBadge(statusFaceCache, `保存済み (${(face.sizeBytes / (1024 * 1024)).toFixed(1)} MB)`, "ok",
+        "次回以降はダウンロードせずに、オフラインでも顔を検出できます。");
+    } else {
+      setBadge(statusFaceCache, "未取得", "muted", "「顔隠し」の「✨ 顔を自動で隠す」を使うと取得し、ブラウザに保存します。");
     }
   };
 
@@ -3518,9 +4189,10 @@ function initPwaAndStorageManager(): void {
   btnRefresh?.addEventListener("click", updateStorageStats);
 
   btnClear?.addEventListener("click", async () => {
-    if (confirm("端末に保存されているOCR言語データを削除しますか？\n（次にアプリを開いて解析するとき、自動で再ダウンロードされます）")) {
-      const cleared = await ModelCacheManager.clearAll();
-      showToast(cleared ? "🗑️ OCR言語データを削除しました" : "OCR言語データを削除できませんでした");
+    if (confirm("端末に保存されているOCR言語データと顔検出データを削除しますか？\n（次に使うとき、自動で再ダウンロードされます）")) {
+      const ocrCleared = await ModelCacheManager.clearAll();
+      const faceCleared = await ModelCacheManager.clearFaceData();
+      showToast(ocrCleared && faceCleared ? "🗑️ 保存データを削除しました" : "保存データの一部を削除できませんでした");
       await updateStorageStats();
     }
   });

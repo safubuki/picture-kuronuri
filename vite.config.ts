@@ -36,7 +36,10 @@ export default defineConfig({
         ]
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,wasm}']
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,wasm}'],
+        // 顔検出の WASM（約15MB）は全員に配らない。「顔を自動で隠す」を使ったときだけ取得し、
+        // アプリ側（src/engine/faceDetection.ts）が Cache Storage に保存してオフラインでも使えるようにする。
+        globIgnores: ['**/vision_wasm_internal*.wasm']
       }
     })
   ]
