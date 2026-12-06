@@ -2,7 +2,8 @@ import { type RedactBox, type RedactionFilterOptions, DEFAULT_FILTER_OPTIONS } f
 import { type CanvasRendererOptions, DEFAULT_RENDERER_OPTIONS } from "../engine/canvasRenderer";
 import type { Annotation } from "../engine/annotations";
 
-export type InteractionMode = "select" | "draw" | "shape" | "compare";
+/** face は顔などを楕円・四角で自由に囲んで隠すモード。 */
+export type InteractionMode = "select" | "draw" | "shape" | "face" | "compare";
 
 /** 戻す/やり直しの1段。黒塗りと図形をいっしょに記録する。 */
 export interface HistorySnapshot {
@@ -222,6 +223,21 @@ export class StateManager {
     this.pushHistory();
     this.notify();
     return newBox;
+  }
+
+  /**
+   * できあがった黒塗りを足す（顔隠しの楕円・自動検出した顔など）。戻すは1回で全部消える。
+   * selectId を渡すと、その黒塗りを選んだ状態にする。
+   */
+  public addBoxes(boxes: RedactBox[], selectId: string | null = null): void {
+    if (boxes.length === 0) return;
+    this.state.boxes = [...this.state.boxes, ...boxes];
+    if (selectId && boxes.some((box) => box.id === selectId)) {
+      this.state.selectedBoxId = selectId;
+      this.state.selectedBoxIds = [selectId];
+    }
+    this.pushHistory();
+    this.notify();
   }
 
   /** 一つの黒塗りを広げ、重なった黒塗りを取り除く。戻すは1回で元に戻る。 */

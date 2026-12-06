@@ -146,5 +146,49 @@ async function test(name, fn) {
     assert.equal(await ModelCacheManager.clearAll(), false);
   });
 
-  if (!process.exitCode) process.stdout.write(`\n${passed} OCR language cache checks passed.\n`);
+  await test('顔検出データ（Cache Storage）の容量をOCRと合算し、削除できる', async (fakeDb) => {
+    seed(fakeDb, [
+      ['./jpn.traineddata', new Uint8Array(3_000)],
+      ['./eng.traineddata', new Uint8Array(5_000)]
+    ]);
+    // Cache Storage の最小限の代替（content-length 付きの応答を保存）
+    const stores = new Map();
+    global.caches = {
+      has: async (name) => stores.has(name),
+      open: async (name) => {
+        if (!stores.has(name)) stores.set(name, new Map());
+        const store = stores.get(name);
+        return {
+          keys: async () => [...store.keys()].map((url) => ({ url })),
+          match: async (request) => store.get(request.url ?? request)
+        };
+      },
+      delete: async (name) => stores.delete(name)
+    };
+    try {
+      let stats = await ModelCacheManager.getCacheStorageStats();
+      assert.equal(stats.models.face.isCached, false, '未取得');
+      assert.equal(stats.totalBytes, 8_000);
+
+      const response = (size) => new Response(new Uint8Array(size), { headers: { 'content-length': String(size) } });
+      stores.set('kuronuri-face-detector-v1', new Map([
+        ['https://example.test/assets/vision_wasm_internal.wasm', response(12_000)],
+        ['https://example.test/models/blaze_face_short_range.tflite', response(2_000)]
+      ]));
+      stats = await ModelCacheManager.getCacheStorageStats();
+      assert.equal(stats.models.face.isCached, true, 'WASM とモデルがそろえば保存済み');
+      assert.equal(stats.models.face.sizeBytes, 14_000);
+      assert.equal(stats.totalBytes, 22_000, 'OCRと合算する');
+      assert.equal(stats.models.ocr.sizeBytes, 8_000, 'OCRの容量は別に出す');
+
+      assert.equal(await ModelCacheManager.clearFaceData(), true);
+      stats = await ModelCacheManager.getCacheStorageStats();
+      assert.equal(stats.models.face.isCached, false, '削除後は未取得');
+      assert.equal(stats.models.ocr.isCached, true, '顔検出データの削除はOCRに影響しない');
+    } finally {
+      delete global.caches;
+    }
+  });
+
+  if (!process.exitCode) process.stdout.write(`\n${passed} OCR language / face data cache checks passed.\n`);
 })();

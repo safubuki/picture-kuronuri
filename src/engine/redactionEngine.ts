@@ -30,6 +30,10 @@ export interface RedactBox {
     height: number;
   };
   rotation?: number; // 傾き角度（度数法、例: 3.5度）
+  /** 形。未指定は四角。顔を隠すときは楕円にする。 */
+  shape?: "rect" | "ellipse";
+  /** 回転つまみや顔の検出で決めた角度。「図形の角度補正」をオフにしても残す。 */
+  keepRotation?: boolean;
   labelScale?: number; // ラベル文字サイズの倍率（未指定は1。枠の高さから決まる基準サイズに掛ける）
   enabled: boolean;
   confidence?: number;

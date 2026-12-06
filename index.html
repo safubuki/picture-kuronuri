@@ -104,6 +104,9 @@
             <button id="toolShapeMode" class="tool-btn" title="矢印・丸・四角を描いて、見てほしい場所を示せます">
               🖍️ 図形
             </button>
+            <button id="toolFaceMode" class="tool-btn" title="顔などを楕円や四角で自由に囲んで隠せます。顔の自動検出もここから">
+              🙂 顔隠し
+            </button>
           </div>
 
           <!-- Auto Detect Action (Next to manual add / style) -->
@@ -133,8 +136,8 @@
             <button id="btnToolbarPerspective" class="tool-btn" title="斜め撮影写真の4隅を虫眼鏡で微調整して正対化">
               📐 <span class="tool-btn-text">4隅調整</span>
             </button>
-            <button id="btnReset" class="tool-btn" title="画像を閉じる">
-              ✕
+            <button id="btnReset" class="tool-btn tool-btn-reset" title="画像を閉じて、最初からやり直します（黒塗り・図形もすべて消えます）">
+              🔄 <span class="tool-btn-text">最初から</span>
             </button>
           </div>
         </div>
@@ -161,6 +164,16 @@
           </div>
           <button type="button" id="btnShapeDelete" class="shape-opt-btn shape-delete-btn" title="選択中の図形を削除（Delete キー）" disabled>🗑️ 図形を削除</button>
           <span class="shape-bar-hint">ドラッグで描く。図形の線を押すと選択・移動、色や太さを変えられます</span>
+        </div>
+
+        <!-- Face Hiding Bar (Shown in face mode) -->
+        <div id="faceBar" class="shape-bar face-bar" hidden>
+          <button type="button" id="btnFaceAutoDetect" class="shape-opt-btn face-detect-btn" title="写真に写った人の顔を端末内で探して、楕円で隠します。画像は外部に送りません（初回だけ検出用データ 約15MB を読み込みます）">✨ 顔を自動で隠す</button>
+          <div class="shape-bar-group" role="group" aria-label="隠す形">
+            <button type="button" class="shape-opt-btn active" data-face-shape="ellipse" title="楕円で隠す（顔に向いた形）">◯ 楕円</button>
+            <button type="button" class="shape-opt-btn" data-face-shape="rect" title="四角で隠す">□ 四角</button>
+          </div>
+          <span class="shape-bar-hint">ドラッグで囲む・タップで楕円を置く。白い丸で大きさ、青い丸で角度、中をドラッグで移動</span>
         </div>
 
         <!-- Perspective Correction Toolbar (Shown when active) -->
@@ -250,6 +263,7 @@
               <button type="button" class="popover-chip" data-label="金額">💴 金額</button>
               <button type="button" class="popover-chip" data-label="ファイルパス">📁 ファイルパス</button>
               <button type="button" class="popover-chip" data-label="手動">✍️ 手動</button>
+              <button type="button" class="popover-chip" data-label="顔">🙂 顔</button>
               <button type="button" class="popover-chip" data-label="" title="文字を入れず、黒塗りだけにする">⬛ 文字なし</button>
             </div>
             <div class="popover-custom-row">
@@ -266,11 +280,16 @@
               <button type="button" id="btnPopoverMoveDown" class="popover-step-btn" title="線を下へずらす">↓ 下へ</button>
             </div>
             <div class="popover-thickness-row">
+              <span class="popover-thickness-label">形</span>
+              <button type="button" id="btnPopoverShapeRect" class="popover-step-btn" data-box-shape="rect" title="四角にする">□ 四角</button>
+              <button type="button" id="btnPopoverShapeEllipse" class="popover-step-btn" data-box-shape="ellipse" title="楕円にする（顔を隠すとき）">◯ 楕円</button>
+            </div>
+            <div class="popover-thickness-row">
               <span class="popover-thickness-label">文字サイズ</span>
               <button type="button" id="btnPopoverFontSmaller" class="popover-step-btn" title="ラベルの文字を小さくする">− 小さく</button>
               <button type="button" id="btnPopoverFontLarger" class="popover-step-btn" title="ラベルの文字を大きくする">＋ 大きく</button>
             </div>
-            <p id="popoverDraftHint" class="popover-draft-hint">両端の丸をドラッグすると長さを変えられます。</p>
+            <p id="popoverDraftHint" class="popover-draft-hint">白い丸をドラッグすると大きさを、青い丸で角度を変えられます。</p>
             <button type="button" id="btnPopoverSelectSame" class="popover-select-same-btn" hidden>同じ項目をまとめて選択</button>
             <p id="popoverMultiHint" class="popover-draft-hint popover-multi-hint" hidden>Ctrl / Shift + クリックで複数選択、Ctrl / Shift + ドラッグで範囲選択できます。</p>
             <button type="button" id="btnPopoverConfirm" class="btn btn-sm btn-primary btn-block popover-confirm-btn">確定</button>
@@ -343,6 +362,9 @@
         </button>
         <button id="btnMobileShape" class="btn btn-secondary btn-mobile-mode" type="button" title="矢印・丸・四角を描いて、見てほしい場所を示せます">
           図形
+        </button>
+        <button id="btnMobileFace" class="btn btn-secondary btn-mobile-mode" type="button" title="顔などを楕円や四角で自由に囲んで隠せます。顔の自動検出もここから">
+          顔隠し
         </button>
         <button id="btnMobileCopy" class="btn btn-primary btn-mobile-main" title="画像をクリップボードにコピー">
           <span class="action-icon">📋</span>
@@ -603,7 +625,7 @@
           <div style="display: flex; justify-content: space-between; align-items: center;">
             <div>
               <div style="font-size: 0.85rem; font-weight: 600; color: var(--text-main);">設定・端末内データ</div>
-              <div style="font-size: 0.72rem; color: var(--text-dim);">AI相談用プロンプト・言語データの管理</div>
+              <div style="font-size: 0.72rem; color: var(--text-dim);">AI相談用プロンプト・保存データの管理</div>
             </div>
             <button id="btnOpenStorageModalFromSheet" class="btn btn-secondary btn-sm">
               設定を開く
@@ -679,7 +701,7 @@
 
         <div style="padding: 1.25rem 1.5rem; overflow-y: auto; max-height: 70vh;">
           <p style="font-size: 0.82rem; color: var(--text-dim); margin-bottom: 1.25rem; line-height: 1.5;">
-            KuroNuri Studio は画像や文字を外部に送信せず、<strong>端末内</strong>で処理します。文字認識用の言語データだけは初回の解析時にダウンロードし、ブラウザに保存できた場合は次回以降も再利用します。
+            KuroNuri Studio は画像や文字を外部に送信せず、<strong>端末内</strong>で処理します。文字認識用の言語データと顔検出データだけは初めて使うときにダウンロードし、ブラウザに保存できた場合は次回以降も再利用します。
           </p>
 
           <!-- AI Prompt Template Selection -->
@@ -721,6 +743,14 @@
               </div>
               <span id="statusOcrCache" class="badge" style="flex-shrink: 0; margin-left: 0.75rem; background: rgba(148, 163, 184, 0.15); color: var(--text-dim); border: 1px solid rgba(148, 163, 184, 0.3); font-size: 0.75rem; padding: 3px 8px; border-radius: 6px; white-space: nowrap;">確認中</span>
             </div>
+            <!-- Face Detection Data Card -->
+            <div style="background: rgba(30, 41, 59, 0.5); border: 1px solid var(--border); border-radius: 8px; padding: 0.85rem; display: flex; justify-content: space-between; align-items: center;">
+              <div>
+                <div style="font-size: 0.85rem; font-weight: 600; color: var(--text-main);">🙂 顔検出データ</div>
+                <div style="font-size: 0.72rem; color: var(--text-dim); margin-top: 2px;">「顔隠し」の自動検出で使います。使ったときだけ取得します（保存容量 約15MB）</div>
+              </div>
+              <span id="statusFaceCache" class="badge" style="flex-shrink: 0; margin-left: 0.75rem; background: rgba(148, 163, 184, 0.15); color: var(--text-dim); border: 1px solid rgba(148, 163, 184, 0.3); font-size: 0.75rem; padding: 3px 8px; border-radius: 6px; white-space: nowrap;">確認中</span>
+            </div>
           </div>
 
           <!-- PWA Information Banner -->
@@ -740,7 +770,7 @@
               🔄 更新
             </button>
             <button id="btnClearModelCaches" class="btn btn-secondary btn-sm" style="flex: 1; color: #f43f5e; border-color: rgba(244, 63, 94, 0.3);">
-              🗑️ 言語データを削除
+              🗑️ 保存データを削除
             </button>
           </div>
         </div>
