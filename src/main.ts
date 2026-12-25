@@ -135,6 +135,9 @@ const popoverTitle = document.getElementById("popoverTitle") as HTMLSpanElement 
 const popoverDeleteText = document.getElementById("popoverDeleteText") as HTMLSpanElement | null;
 const btnPopoverSelectSame = document.getElementById("btnPopoverSelectSame") as HTMLButtonElement | null;
 const popoverMultiHint = document.getElementById("popoverMultiHint") as HTMLParagraphElement | null;
+const popoverTabs = Array.from(document.querySelectorAll<HTMLButtonElement>("#boxEditorPopover .popover-tab"));
+const popoverDraftHintText = document.getElementById("popoverDraftHintText") as HTMLSpanElement | null;
+const mobileActionBar = document.getElementById("mobileActionBar") as HTMLElement | null;
 const POPOVER_LABEL_PLACEHOLDER = popoverCustomLabel?.placeholder ?? "";
 const multiSelectHint = document.getElementById("multiSelectHint") as HTMLDivElement | null;
 const btnMultiSelectHintClose = document.getElementById("btnMultiSelectHintClose") as HTMLButtonElement | null;
@@ -1147,12 +1150,15 @@ function showBoxEditorPopover(opts: { preserveFields?: boolean; keepPosition?: b
   const isMulti = boxes.length > 1;
   const wasOpen = boxEditorPopover.style.display !== "none";
 
-  boxEditorPopover.style.display = "block";
+  // 並べ方（縦並び・省スペース）は CSS のクラスで決める
+  boxEditorPopover.style.display = "";
   canvasViewport.classList.add("editor-open");
   const draftHint = document.getElementById("popoverDraftHint");
   if (draftHint) {
     draftHint.hidden = isMulti;
-    draftHint.textContent = appState.getState().mode === "draw"
+  }
+  if (popoverDraftHintText) {
+    popoverDraftHintText.textContent = appState.getState().mode === "draw"
       ? "白い丸をドラッグすると大きさを、青い丸で角度を変えられます。"
       : "白い丸をドラッグすると大きさを、青い丸で角度を変えられます。中をドラッグすると移動します。";
   }
@@ -1164,15 +1170,19 @@ function showBoxEditorPopover(opts: { preserveFields?: boolean; keepPosition?: b
     opts.keepPosition && wasOpen && !boxEditorPopover.classList.contains("is-docked") &&
     !boxes.some((box) => isBoxHiddenByPopover(box, handleMargin));
 
-  // 狭い画面では編集パネルを下端に固定し、上の画像を見えるようにする
+  // 狭い画面では編集パネルを操作バーのすぐ上に固定し、上の画像を見えるようにする
   if (window.matchMedia("(max-width: 768px)").matches) {
-    boxEditorPopover.classList.add("is-docked");
+    placeEditorIn(document.body);
+    boxEditorPopover.classList.add("is-compact", "is-docked");
     boxEditorPopover.style.left = "";
     boxEditorPopover.style.top = "";
     boxEditorPopover.style.right = "";
-    boxEditorPopover.style.bottom = "";
+    boxEditorPopover.style.maxHeight = "";
+    syncDockedEditorLayout();
+    revealSelectionAboveEditor();
   } else if (!keep) {
-    boxEditorPopover.classList.remove("is-docked");
+    undockEditor();
+    placeEditorIn(canvasViewport);
     const cRect = renderCanvas.getBoundingClientRect();
     const vRect = canvasViewport.getBoundingClientRect();
     const scaleX = cRect.width / (renderCanvas.width || 1);
@@ -1184,15 +1194,27 @@ function showBoxEditorPopover(opts: { preserveFields?: boolean; keepPosition?: b
     const boxW = bounds.width * scaleX;
     const boxH = bounds.height * scaleY;
 
+    // 画面に見えている範囲（Viewport内の相対座標）。横向きのスマホなどでは画像エリアの下側が画面の外にある
+    const headerBottom = document.querySelector(".app-header")?.getBoundingClientRect().bottom ?? 0;
+    const areaTop = Math.max(0, Math.min(vRect.height, headerBottom - vRect.top));
+    const areaBottom = Math.max(areaTop, Math.min(vRect.height, window.innerHeight - vRect.top));
+    // 全項目を縦に並べる高さがなければ、省スペース表示に切り替える
+    boxEditorPopover.classList.remove("is-compact");
+    boxEditorPopover.style.maxHeight = "";
+    if (boxEditorPopover.offsetHeight + 16 > areaBottom - areaTop) {
+      boxEditorPopover.classList.add("is-compact");
+      boxEditorPopover.style.maxHeight = `${Math.max(160, Math.round(areaBottom - areaTop - 16))}px`;
+    }
     const popoverW = boxEditorPopover.offsetWidth || 290;
     const popoverH = boxEditorPopover.offsetHeight || 260;
+    const edge = popoverH + 24 > areaBottom - areaTop ? 8 : 12;
 
     // 黒塗りの上・下・右・左の順に、黒塗りとつまみに重ならない場所を探す。
     // 1件だけ選んでいるときは、外側に出る回転つまみの分も空ける。
     const gap = !isMulti && transformTargetBox() ? ROTATE_HANDLE_OFFSET_PX + 18 : 12;
     const avoid = { left: boxLeft - gap, top: boxTop - gap, right: boxLeft + boxW + gap, bottom: boxTop + boxH + gap };
     const clampLeft = (value: number) => Math.max(12, Math.min(vRect.width - popoverW - 12, value));
-    const clampTop = (value: number) => Math.max(12, Math.min(vRect.height - popoverH - 12, value));
+    const clampTop = (value: number) => Math.max(areaTop + edge, Math.min(areaBottom - popoverH - edge, value));
     const candidates = [
       { left: boxLeft + boxW / 2 - popoverW / 2, top: avoid.top - popoverH },
       { left: boxLeft + boxW / 2 - popoverW / 2, top: avoid.bottom },
@@ -1220,10 +1242,96 @@ function showBoxEditorPopover(opts: { preserveFields?: boolean; keepPosition?: b
   syncPopoverFields(boxes);
 }
 
+/** 編集パネルの置き場所を移す。下に固定するときは、画像エリアの枠で切れないよう body の直下に置く。 */
+function placeEditorIn(host: HTMLElement): void {
+  if (boxEditorPopover.parentElement !== host) host.appendChild(boxEditorPopover);
+}
+
+function isEditorDocked(): boolean {
+  return boxEditorPopover.style.display !== "none" && boxEditorPopover.classList.contains("is-docked");
+}
+
+/** 下に固定した編集パネルを操作バーのすぐ上に合わせ、拡大バーとお知らせをその上へ逃がす。 */
+function syncDockedEditorLayout(): void {
+  if (!isEditorDocked()) return;
+  const inset = (mobileActionBar?.offsetHeight ?? 0) + 8;
+  boxEditorPopover.style.bottom = `${inset}px`;
+  document.body.classList.add("editor-docked");
+  document.body.style.setProperty("--editor-dock-inset", `${inset + boxEditorPopover.offsetHeight}px`);
+  canvasViewport.style.setProperty("--editor-cover", `${Math.max(0, Math.round(canvasViewport.getBoundingClientRect().bottom - dockedEditorTop()))}px`);
+}
+
+/** 下に固定した編集パネルの上端（画面上の位置）。開くときの動きの途中でも、止まったあとの位置を返す。 */
+function dockedEditorTop(): number {
+  const barTop = mobileActionBar?.offsetHeight ? mobileActionBar.getBoundingClientRect().top : window.innerHeight;
+  return barTop - 8 - boxEditorPopover.offsetHeight;
+}
+
+function undockEditor(): void {
+  boxEditorPopover.classList.remove("is-docked");
+  document.body.classList.remove("editor-docked");
+  canvasViewport.style.removeProperty("--editor-cover");
+}
+
+/** 編集パネルを避けるために画像をずらした記録。閉じたときに元の位置へ戻すために使う。 */
+let editorPan: { fromY: number; x: number; y: number; zoom: number } | null = null;
+
+function isEditorPanUntouched(): boolean {
+  const { panX, panY, zoom } = appState.getState();
+  return !!editorPan && editorPan.x === panX && editorPan.y === panY && editorPan.zoom === zoom;
+}
+
+/** 選んだ黒塗りとつまみが、下に固定した編集パネルや拡大バーに隠れるときは、見える位置まで画像を上へずらす。 */
+function revealSelectionAboveEditor(): void {
+  const boxes = selectedBoxes();
+  // 指で動かしている最中に画像がずれると、位置が飛んでしまう
+  if (!isEditorDocked() || boxes.length !== 1 || boxGesture || edgeAdjust) return;
+  const state = appState.getState();
+  const cRect = renderCanvas.getBoundingClientRect();
+  const scale = cRect.height / (renderCanvas.height || 1);
+  const bounds = boxBounds(boxes[0]);
+  const handles = transformTargetBox() ? handleLayoutFor(boxes[0]) : [];
+  const pad = handleRadiusPx() + 4;
+  // 前のずらしの動きが残っていても、止まったあとの位置で考える
+  const settled = state.panY - new DOMMatrixReadOnly(getComputedStyle(renderCanvas).transform).m42;
+  const toScreen = (y: number) => cRect.top + settled + y * scale;
+  const top = Math.min(toScreen(bounds.y), ...handles.map((h) => toScreen(h.y) - pad));
+  const bottom = Math.max(toScreen(bounds.y + bounds.height), ...handles.map((h) => toScreen(h.y) + pad));
+
+  const vRect = canvasViewport.getBoundingClientRect();
+  const visibleBottom = Math.min(vRect.bottom, dockedEditorTop()) - zoomControls.offsetHeight - 12;
+  // 大きな黒塗りは、上端が画像エリアから出ない範囲でずらす
+  const shift = Math.min(bottom - visibleBottom, top - vRect.top - 4);
+  if (shift < 1) return;
+  const fromY = editorPan && isEditorPanUntouched() ? editorPan.fromY : state.panY;
+  const y = state.panY - Math.round(shift);
+  editorPan = { fromY, x: state.panX, y, zoom: state.zoom };
+  appState.setPan(state.panX, y);
+  applyCanvasTransform();
+}
+
+/** 編集パネルを避けてずらした画像を元に戻す。そのあと自分で動かしたり拡大したりしていれば、そのままにする。 */
+function restorePanAfterEditor(): void {
+  if (!editorPan || boxEditorPopover.style.display !== "none") return;
+  const { fromY, x } = editorPan;
+  const untouched = isEditorPanUntouched();
+  editorPan = null;
+  if (!untouched) return;
+  appState.setPan(x, fromY);
+  applyCanvasTransform();
+}
+
+/** 省スペース表示のタブ（項目・調整）を切り替える。続けて編集しやすいよう、選んだタブは次に開いたときも保つ。 */
+function setPopoverPane(pane: string): void {
+  boxEditorPopover.dataset.pane = pane;
+  for (const tab of popoverTabs) tab.setAttribute("aria-pressed", tab.dataset.pane === pane ? "true" : "false");
+}
+
 /** 件数に応じて見出し・削除ボタン・「同じ項目を選択」・操作ヒントを切り替える。 */
 function syncPopoverSelectionUi(boxes: RedactBox[]): void {
   const isMulti = boxes.length > 1;
-  if (popoverTitle) popoverTitle.textContent = isMulti ? `${boxes.length}件の黒塗りをまとめて設定` : "黒塗りの項目を設定";
+  if (popoverTitle) popoverTitle.textContent = isMulti ? `${boxes.length}件をまとめて設定` : "黒塗りの項目を設定";
+  boxEditorPopover.classList.toggle("is-multi", isMulti);
   if (popoverDeleteText) popoverDeleteText.textContent = isMulti ? `${boxes.length}件削除` : "削除";
   btnPopoverDelete?.setAttribute("title", isMulti ? "選択中の黒塗りをすべて削除" : "この黒塗りを完全に削除");
 
@@ -1237,7 +1345,15 @@ function syncPopoverSelectionUi(boxes: RedactBox[]): void {
       : appState.getState().boxes.filter((box) => !selected.has(box.id) && (box.label ?? "") === label).length;
     btnPopoverSelectSame.hidden = extra === 0;
     if (extra > 0) {
-      btnPopoverSelectSame.textContent = `「${label || "文字なし"}」の黒塗りをすべて選択（+${extra}件）`;
+      const text = `「${label || "文字なし"}」の黒塗りをすべて選択（+${extra}件）`;
+      const long = document.createElement("span");
+      long.className = "popover-long";
+      long.textContent = text;
+      const short = document.createElement("span");
+      short.className = "popover-short";
+      short.textContent = `同じ項目も選択 +${extra}`;
+      btnPopoverSelectSame.replaceChildren(long, short);
+      btnPopoverSelectSame.title = text;
     }
   }
 
@@ -1284,7 +1400,7 @@ function hideBoxEditorPopover(): void {
   popoverLabelTouched = false;
   if (boxEditorPopover) {
     boxEditorPopover.style.display = "none";
-    boxEditorPopover.classList.remove("is-docked");
+    undockEditor();
   }
   canvasViewport?.classList.remove("editor-open");
 }
@@ -1534,6 +1650,7 @@ function dismissBoxEditor(): void {
 
 function closeBoxEditor(): void {
   dismissBoxEditor();
+  restorePanAfterEditor();
   updateCanvasRender();
   syncDrawCursor();
 }
@@ -1599,6 +1716,8 @@ function endPan(): void {
   isPanning = false;
   renderCanvas.classList.remove("is-interacting");
   syncDrawCursor();
+  // 何もない場所を押して編集パネルを閉じただけなら、パネルを避けてずらした分を戻す
+  restorePanAfterEditor();
   const idle = performance.now() - lastPanSampleTime;
   if (idle > 80 || Math.hypot(panVelocityX, panVelocityY) < 0.3) return;
   let last = performance.now();
@@ -2338,7 +2457,7 @@ function endDrawGesture(): void {
   cancelDrawGesture();
   const box = findBoxAtPosition(appState.getState().boxes, gesture.x, gesture.y);
   if (box) openBoxEditor(box);
-  else dismissBoxEditor();
+  else closeBoxEditor();
 }
 
 /** 線を足す。同じ行で重なる手動の黒塗りがあれば、それを広げて1本にまとめる。 */
@@ -2933,6 +3052,8 @@ function initEvents(): void {
       });
     }
 
+    for (const tab of popoverTabs) tab.addEventListener("click", () => setPopoverPane(tab.dataset.pane ?? "label"));
+
     btnPopoverThinner?.addEventListener("click", () => adjustBoxThickness(-1));
     btnPopoverThicker?.addEventListener("click", () => adjustBoxThickness(1));
     btnPopoverMoveUp?.addEventListener("click", () => moveBoxVertically(-1));
@@ -3002,6 +3123,7 @@ function initEvents(): void {
     const state = appState.getState();
     if (state.selectedBoxIds.length > 0) showBoxEditorPopover({ preserveFields: true });
   });
+  window.addEventListener("scroll", () => syncDockedEditorLayout(), { passive: true });
 
   // 元画像比較（長押しまたはトグル）
   btnCompare.addEventListener("mousedown", () => appState.setComparing(true));

@@ -713,6 +713,262 @@ body::before {
   color: #ffffff;
 }
 
+/* --------------------------------------------------------------------------
+   編集パネルの省スペース表示（スマホ、または全項目を縦に並べる高さがない画面）
+   「項目」「調整」をタブで切り替え、削除・閉じる・確定は常に見える位置に置く。
+   -------------------------------------------------------------------------- */
+.popover-tabs,
+.popover-short {
+  display: none;
+}
+
+.box-editor-popover.is-compact {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "tabs info delete  close"
+    "body body body    body"
+    "foot side confirm confirm";
+  align-items: center;
+  gap: 0.45rem 0.4rem;
+  width: 344px;
+  padding: 0.5rem;
+  container: box-editor / inline-size;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: manipulation;
+}
+
+/* 画面下の操作バーのすぐ上に固定する（下からの距離は main.ts がバーの高さから入れる） */
+.box-editor-popover.is-docked {
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  width: auto;
+  max-width: 480px;
+  max-height: 60vh;
+  margin: 0 auto;
+}
+
+.is-compact .popover-long,
+.is-compact .popover-icon,
+.is-compact .popover-multi-hint {
+  display: none;
+}
+
+.is-compact .popover-short {
+  display: inline;
+}
+
+.is-compact .popover-header,
+.is-compact .popover-actions {
+  display: contents;
+}
+
+/* 選んでいないタブの中身は場所を残して隠す。切り替えても高さとボタンの位置が変わらない */
+.is-compact[data-pane="label"] :is(.popover-adjust, #btnPopoverToggle, #popoverDraftHint),
+.is-compact[data-pane="adjust"] :is(.popover-chips, .popover-custom-row) {
+  visibility: hidden;
+}
+
+/* 切り替えた瞬間に前のタブの中身が残って重なるのを防ぐ */
+.is-compact :is(.popover-chip, .popover-step-btn, #btnPopoverToggle) {
+  transition-property: background-color, border-color, color, box-shadow;
+}
+
+.is-compact .popover-tabs {
+  grid-area: tabs;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+}
+
+.popover-tab {
+  flex: 1;
+  min-width: 3.1rem;
+  height: 30px;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  color: #cbd5e1;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.popover-tab[aria-pressed="true"] {
+  background: rgba(56, 189, 248, 0.22);
+  color: #e0f2fe;
+}
+
+/* 複数選択中の件数。「同じ項目」ボタンを出すときは場所をゆずる（件数は削除ボタンにも出る） */
+.is-compact .popover-title-wrap {
+  grid-area: info;
+  min-width: 0;
+}
+
+.is-compact:not(.is-multi) .popover-title-wrap,
+.is-compact:has(.popover-select-same-btn:not([hidden])) .popover-title-wrap {
+  display: none;
+}
+
+.is-compact .popover-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.72rem;
+}
+
+.is-compact .popover-select-same-btn {
+  grid-area: info;
+  justify-self: end;
+  width: auto;
+  max-width: 100%;
+  height: 34px;
+  margin: 0;
+  padding: 0 0.5rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.7rem;
+}
+
+.is-compact #btnPopoverDelete {
+  grid-area: delete;
+  height: 34px;
+  padding: 0 0.6rem;
+  white-space: nowrap;
+}
+
+.is-compact .popover-close-btn {
+  grid-area: close;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  font-size: 0.95rem;
+  color: #cbd5e1;
+}
+
+.is-compact .popover-chips {
+  grid-area: body;
+  align-self: start;
+  gap: 0.35rem;
+  margin: 0;
+}
+
+.is-compact .popover-chip {
+  flex: 1 0 auto;
+  height: 34px;
+  padding: 0 0.55rem;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.is-compact .popover-adjust {
+  grid-area: body;
+  align-self: start;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.35rem 0.75rem;
+}
+
+.is-compact .popover-thickness-row {
+  gap: 0.3rem;
+  margin: 0;
+  min-width: 0;
+}
+
+.is-compact .popover-thickness-label {
+  flex: 0 0 1.6rem;
+  white-space: nowrap;
+}
+
+.is-compact .popover-step-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 34px;
+  padding: 0;
+}
+
+.is-compact .popover-custom-row {
+  grid-column: foot / side;
+  grid-row: foot;
+  margin: 0;
+}
+
+.is-compact .popover-input {
+  min-width: 0;
+  height: 36px;
+  font-size: 0.8rem;
+}
+
+.is-compact #btnPopoverToggle {
+  grid-area: foot;
+  height: 36px;
+  padding: 0 0.5rem;
+  white-space: nowrap;
+}
+
+.is-compact #popoverDraftHint {
+  grid-area: side;
+  margin: 0;
+  font-size: 0.66rem;
+  white-space: nowrap;
+}
+
+.is-compact .popover-confirm-btn {
+  grid-area: confirm;
+  height: 36px;
+  margin: 0;
+  padding: 0;
+  font-size: 0.86rem;
+}
+
+/* 幅の狭いスマホと、画像の横に浮かせて出すとき */
+@container box-editor (max-width: 350px) {
+  .is-compact .popover-tab {
+    min-width: 2.6rem;
+  }
+
+  .is-compact .popover-chips {
+    gap: 0.3rem;
+  }
+
+  .is-compact .popover-chip {
+    padding: 0 0.38rem;
+    font-size: 0.74rem;
+  }
+
+  .is-compact .popover-adjust {
+    column-gap: 0.5rem;
+  }
+
+  .is-compact .popover-step-btn {
+    font-size: 0.68rem;
+  }
+
+  .is-compact #popoverToggleIcon {
+    display: none;
+  }
+
+  .is-compact .popover-select-same-btn {
+    padding: 0 0.3rem;
+    font-size: 0.64rem;
+    line-height: 1.2;
+    white-space: normal;
+  }
+}
+
+/* 編集パネルを下に固定している間のお知らせは、パネルと重ならないようその上に出す */
+body.editor-docked #toast {
+  bottom: calc(var(--editor-dock-inset, 4rem) + 0.5rem);
+}
+
 .canvas-viewport {
   flex: 1;
   position: relative;
@@ -1838,82 +2094,9 @@ input:checked + .slider:before {
     text-align: center;
   }
 
-  /* 編集パネルのすぐ上。画面上部までは上げない */
+  /* 編集パネルが重なる分だけ上へ。--editor-cover は main.ts が実際の重なりから入れる */
   .canvas-viewport.editor-open .zoom-controls {
-    top: auto !important;
-    bottom: calc(min(48%, 256px) + 8px) !important;
-  }
-
-  .box-editor-popover.is-docked {
-    left: 8px;
-    right: 8px;
-    top: auto;
-    bottom: 8px;
-    width: auto;
-    max-width: none;
-    max-height: min(46%, 248px);
-    overflow-y: auto;
-    padding: 0.4rem 0.5rem 0.42rem;
-  }
-
-  .box-editor-popover.is-docked .popover-header {
-    margin-bottom: 0.22rem;
-    padding-bottom: 0.16rem;
-  }
-
-  .box-editor-popover.is-docked .popover-title {
-    font-size: 0.72rem;
-  }
-
-  .box-editor-popover.is-docked .popover-chips {
-    gap: 0.2rem;
-    margin-bottom: 0.28rem;
-  }
-
-  .box-editor-popover.is-docked .popover-chip {
-    padding: 0.12rem 0.36rem;
-    font-size: 0.64rem;
-  }
-
-  .box-editor-popover.is-docked .popover-custom-row {
-    margin-bottom: 0.24rem;
-  }
-
-  .box-editor-popover.is-docked .popover-input {
-    padding: 0.18rem 0.4rem;
-    font-size: 0.68rem;
-  }
-
-  .box-editor-popover.is-docked .popover-thickness-row {
-    margin-bottom: 0.24rem;
-  }
-
-  .box-editor-popover.is-docked .popover-step-btn {
-    flex-basis: 4.2rem;
-    padding: 0.14rem 0.5rem;
-    font-size: 0.66rem;
-  }
-
-  .box-editor-popover.is-docked .popover-draft-hint {
-    margin: 0 0 0.22rem;
-    font-size: 0.58rem;
-    line-height: 1.25;
-  }
-
-  .box-editor-popover.is-docked .popover-confirm-btn {
-    margin-bottom: 0.24rem;
-    padding: 0.26rem 0.4rem;
-    font-size: 0.74rem;
-  }
-
-  .box-editor-popover.is-docked .popover-actions {
-    padding-top: 0.2rem;
-    gap: 0.28rem;
-  }
-
-  .box-editor-popover.is-docked .popover-actions .btn {
-    font-size: 0.64rem;
-    padding: 0.24rem 0.28rem;
+    bottom: calc(var(--editor-cover, 0px) + 0.4rem) !important;
   }
 }
 

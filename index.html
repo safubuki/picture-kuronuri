@@ -245,51 +245,58 @@
           <canvas id="renderCanvas" style="display: none;"></canvas>
 
           <!-- Floating Box Inspector Popover (Item Label & Quick Actions) -->
-          <div id="boxEditorPopover" class="box-editor-popover" style="display: none;" role="dialog" aria-label="黒塗りの編集">
+          <!-- 幅や高さが足りない画面では is-compact になり、「項目」「調整」をタブで切り替える（.popover-short / .popover-long で文言も切り替え） -->
+          <div id="boxEditorPopover" class="box-editor-popover" data-pane="label" style="display: none;" role="dialog" aria-label="黒塗りの編集">
             <div class="popover-header">
               <div class="popover-title-wrap">
                 <span class="popover-icon">🏷️</span>
                 <span id="popoverTitle" class="popover-title">黒塗りの項目を設定</span>
               </div>
+              <div class="popover-tabs" role="group" aria-label="設定の切り替え">
+                <button type="button" class="popover-tab" data-pane="label" aria-pressed="true" title="黒塗りに表示する項目名を選ぶ">項目</button>
+                <button type="button" class="popover-tab" data-pane="adjust" aria-pressed="false" title="太さ・位置・形・文字の大きさを変える">調整</button>
+              </div>
               <button id="btnPopoverClose" class="popover-close-btn" title="閉じる" aria-label="閉じる">✕</button>
             </div>
             <div class="popover-chips">
-              <button type="button" class="popover-chip" data-label="メール">✉️ メール</button>
-              <button type="button" class="popover-chip" data-label="人名">👤 人名</button>
-              <button type="button" class="popover-chip" data-label="電話番号">📞 電話</button>
-              <button type="button" class="popover-chip" data-label="パスワード">🔑 パスワード</button>
-              <button type="button" class="popover-chip" data-label="住所">🏠 住所</button>
-              <button type="button" class="popover-chip" data-label="会社名">🏢 会社名</button>
-              <button type="button" class="popover-chip" data-label="金額">💴 金額</button>
-              <button type="button" class="popover-chip" data-label="ファイルパス">📁 ファイルパス</button>
-              <button type="button" class="popover-chip" data-label="手動">✍️ 手動</button>
-              <button type="button" class="popover-chip" data-label="顔">🙂 顔</button>
-              <button type="button" class="popover-chip" data-label="" title="文字を入れず、黒塗りだけにする">⬛ 文字なし</button>
+              <button type="button" class="popover-chip" data-label="メール"><span class="popover-long">✉️ </span>メール</button>
+              <button type="button" class="popover-chip" data-label="人名"><span class="popover-long">👤 </span>人名</button>
+              <button type="button" class="popover-chip" data-label="電話番号"><span class="popover-long">📞 </span>電話</button>
+              <button type="button" class="popover-chip" data-label="パスワード"><span class="popover-long">🔑 </span>パスワード</button>
+              <button type="button" class="popover-chip" data-label="住所"><span class="popover-long">🏠 </span>住所</button>
+              <button type="button" class="popover-chip" data-label="会社名"><span class="popover-long">🏢 </span>会社名</button>
+              <button type="button" class="popover-chip" data-label="金額"><span class="popover-long">💴 </span>金額</button>
+              <button type="button" class="popover-chip" data-label="ファイルパス"><span class="popover-long">📁 </span>ファイルパス</button>
+              <button type="button" class="popover-chip" data-label="手動"><span class="popover-long">✍️ </span>手動</button>
+              <button type="button" class="popover-chip" data-label="顔"><span class="popover-long">🙂 </span>顔</button>
+              <button type="button" class="popover-chip" data-label="" title="文字を入れず、黒塗りだけにする"><span class="popover-long">⬛ </span>文字なし</button>
             </div>
             <div class="popover-custom-row">
               <input type="text" id="popoverCustomLabel" class="popover-input" placeholder="自由入力 (例: 社内ID, 案件名)" maxlength="16" />
             </div>
-            <div class="popover-thickness-row">
-              <span class="popover-thickness-label">線の太さ</span>
-              <button type="button" id="btnPopoverThinner" class="popover-step-btn" title="線を細くする">− 細く</button>
-              <button type="button" id="btnPopoverThicker" class="popover-step-btn" title="線を太くする">＋ 太く</button>
+            <div class="popover-adjust">
+              <div class="popover-thickness-row">
+                <span class="popover-thickness-label"><span class="popover-long">線の</span>太さ</span>
+                <button type="button" id="btnPopoverThinner" class="popover-step-btn" title="線を細くする">− 細く</button>
+                <button type="button" id="btnPopoverThicker" class="popover-step-btn" title="線を太くする">＋ 太く</button>
+              </div>
+              <div class="popover-thickness-row">
+                <span class="popover-thickness-label"><span class="popover-long">線の</span>位置</span>
+                <button type="button" id="btnPopoverMoveUp" class="popover-step-btn" title="線を上へずらす">↑ 上へ</button>
+                <button type="button" id="btnPopoverMoveDown" class="popover-step-btn" title="線を下へずらす">↓ 下へ</button>
+              </div>
+              <div class="popover-thickness-row">
+                <span class="popover-thickness-label">形</span>
+                <button type="button" id="btnPopoverShapeRect" class="popover-step-btn" data-box-shape="rect" title="四角にする">□ 四角</button>
+                <button type="button" id="btnPopoverShapeEllipse" class="popover-step-btn" data-box-shape="ellipse" title="楕円にする（顔を隠すとき）">◯ 楕円</button>
+              </div>
+              <div class="popover-thickness-row">
+                <span class="popover-thickness-label">文字<span class="popover-long">サイズ</span></span>
+                <button type="button" id="btnPopoverFontSmaller" class="popover-step-btn" title="ラベルの文字を小さくする">− 小さく</button>
+                <button type="button" id="btnPopoverFontLarger" class="popover-step-btn" title="ラベルの文字を大きくする">＋ 大きく</button>
+              </div>
             </div>
-            <div class="popover-thickness-row">
-              <span class="popover-thickness-label">線の位置</span>
-              <button type="button" id="btnPopoverMoveUp" class="popover-step-btn" title="線を上へずらす">↑ 上へ</button>
-              <button type="button" id="btnPopoverMoveDown" class="popover-step-btn" title="線を下へずらす">↓ 下へ</button>
-            </div>
-            <div class="popover-thickness-row">
-              <span class="popover-thickness-label">形</span>
-              <button type="button" id="btnPopoverShapeRect" class="popover-step-btn" data-box-shape="rect" title="四角にする">□ 四角</button>
-              <button type="button" id="btnPopoverShapeEllipse" class="popover-step-btn" data-box-shape="ellipse" title="楕円にする（顔を隠すとき）">◯ 楕円</button>
-            </div>
-            <div class="popover-thickness-row">
-              <span class="popover-thickness-label">文字サイズ</span>
-              <button type="button" id="btnPopoverFontSmaller" class="popover-step-btn" title="ラベルの文字を小さくする">− 小さく</button>
-              <button type="button" id="btnPopoverFontLarger" class="popover-step-btn" title="ラベルの文字を大きくする">＋ 大きく</button>
-            </div>
-            <p id="popoverDraftHint" class="popover-draft-hint">白い丸をドラッグすると大きさを、青い丸で角度を変えられます。</p>
+            <p id="popoverDraftHint" class="popover-draft-hint"><span id="popoverDraftHintText" class="popover-long">白い丸をドラッグすると大きさを、青い丸で角度を変えられます。</span><span class="popover-short">白い丸で大きさ<br />青い丸で角度</span></p>
             <button type="button" id="btnPopoverSelectSame" class="popover-select-same-btn" hidden>同じ項目をまとめて選択</button>
             <p id="popoverMultiHint" class="popover-draft-hint popover-multi-hint" hidden>Ctrl / Shift + クリックで複数選択、Ctrl / Shift + ドラッグで範囲選択できます。</p>
             <button type="button" id="btnPopoverConfirm" class="btn btn-sm btn-primary btn-block popover-confirm-btn">確定</button>
